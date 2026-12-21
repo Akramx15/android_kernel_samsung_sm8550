@@ -13,8 +13,8 @@ export CLANG_TOOLCHAIN_DIR="${KERNEL_PLATFORM}/prebuilts/clang/host/linux-x86/cl
 export CLANG_BIN="${CLANG_TOOLCHAIN_DIR}/bin/clang"
 export KSU_NEXT_REF="896f45a78c0806cfd585c4e14e6989f867b143d7"
 export KSU_SETUP_URL="https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/${KSU_NEXT_REF}/kernel/setup.sh"
-# NoMount v2.3.1
-export NOMOUNT_REF="6849f00a342b80338fb4398765f75f014dbcd557"
+# NoMount v2.4.0
+export NOMOUNT_REF="950d2ca6193d26fcd460e39397c31758e04d06ae"
 export NOMOUNT_SETUP_URL="https://raw.githubusercontent.com/maxsteeel/nomount/${NOMOUNT_REF}/kernel/setup.sh"
 
 export SUSFS_REF="c1d1da42b74771944207ec45aaceff9c57e84985"
@@ -188,6 +188,7 @@ import_kernelsu_next
 apply_susfs_patches
 import_nomount
 apply_common_feature_patches
+apply_msm_feature_patches
 "${SCRIPTS_DIR}/prepare_toolchain.sh"
 
 "${SCRIPTS_DIR}/build_kernel.sh"

@@ -35,6 +35,10 @@ COMMON_FEATURE_PATCH_FILES=(
     "${SOURCE_DIR}/patches/common/optimization/0020-reduce-pci-pme-wakeups-sm8550-5.15.patch"
     "${SOURCE_DIR}/patches/common/optimization/0021-silence-irq-cpu-logspam-sm8550-5.15.patch"
     "${SOURCE_DIR}/patches/common/optimization/0022-silence-system-logspam.patch"
+    "${SOURCE_DIR}/patches/common/aosp/0001-selinux-policydb-write-android-configs.patch"
+)
+MSM_FEATURE_PATCH_FILES=(
+    "${SOURCE_DIR}/patches/msm/aosp/0001-battery-use-fg-fullcapnom-for-charge-full.patch"
 )
 COMMON_STATE_RECORDED=0
 COMMON_STATUS_BEFORE=""
@@ -54,6 +58,7 @@ NOMOUNT_BACKUP_DIR=""
 SUSFS_KSU_PATCH_APPLIED=0
 SUSFS_KERNEL_PATCH_APPLIED=0
 COMMON_FEATURE_PATCHES_APPLIED=0
+MSM_FEATURE_PATCHES_APPLIED=0
 
 die() {
     echo "error: $*" >&2
@@ -239,6 +244,15 @@ apply_common_feature_patches() {
     done
 }
 
+apply_msm_feature_patches() {
+    local patch_file
+    require_command patch
+    for patch_file in "${MSM_FEATURE_PATCH_FILES[@]}"; do
+        apply_one_patch "${KERNEL_PLATFORM}/msm-kernel" "${patch_file}" 1 "msm patches"
+        MSM_FEATURE_PATCHES_APPLIED=$((MSM_FEATURE_PATCHES_APPLIED + 1))
+    done
+}
+
 restore_msm_state() {
     local msm_dir="${KERNEL_PLATFORM}/msm-kernel"
     local wlan_link="${msm_dir}/.wlan-qcacld"
@@ -284,6 +298,19 @@ reverse_common_feature_patches() {
             cleanup_status=1
     done
     COMMON_FEATURE_PATCHES_APPLIED=0
+    return "${cleanup_status}"
+}
+
+reverse_msm_feature_patches() {
+    local index
+    local cleanup_status=0
+
+    for ((index = MSM_FEATURE_PATCHES_APPLIED - 1; index >= 0; index--)); do
+        (cd "${KERNEL_PLATFORM}/msm-kernel" && patch --batch --fuzz=1 \
+            --no-backup-if-mismatch -R -p1 <"${MSM_FEATURE_PATCH_FILES[index]}") ||
+            cleanup_status=1
+    done
+    MSM_FEATURE_PATCHES_APPLIED=0
     return "${cleanup_status}"
 }
 
@@ -383,6 +410,7 @@ cleanup_sources() {
     local cleanup_status=0
     trap - EXIT
     reverse_common_feature_patches || cleanup_status=1
+    reverse_msm_feature_patches || cleanup_status=1
     remove_temporary_nomount || cleanup_status=1
     reverse_susfs_patches || cleanup_status=1
     remove_temporary_kernelsu || cleanup_status=1

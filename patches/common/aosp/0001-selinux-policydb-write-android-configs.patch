@@ -1,0 +1,25 @@
+From b622d82c98000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Han Wang <wanghan1995315@gmail.com>
+Date: Fri, 28 Mar 2025 15:12:46 +0000
+Subject: [PATCH] ANDROID: selinux: Fix Android specific configs handling in policydb_write()
+
+Preserve POLICYDB_CONFIG_ANDROID_NETLINK_ROUTE and
+POLICYDB_CONFIG_ANDROID_NETLINK_GETNEIGH when dumping /sys/fs/selinux/policy.
+---
+ security/selinux/ss/policydb.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/security/selinux/ss/policydb.c b/security/selinux/ss/policydb.c
+--- a/security/selinux/ss/policydb.c
++++ b/security/selinux/ss/policydb.c
+@@ -3671,6 +3671,10 @@ int policydb_write(struct policydb *p, void *fp)
+ 	if (p->mls_enabled)
+ 		config |= POLICYDB_CONFIG_MLS;
+ 
++	if (p->android_netlink_route)
++		config |= POLICYDB_CONFIG_ANDROID_NETLINK_ROUTE;
++	if (p->android_netlink_getneigh)
++		config |= POLICYDB_CONFIG_ANDROID_NETLINK_GETNEIGH;
+ 	if (p->reject_unknown)
+ 		config |= REJECT_UNKNOWN;
+ 	if (p->allow_unknown)

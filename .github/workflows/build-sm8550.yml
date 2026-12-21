@@ -1,4 +1,4 @@
-name: Build universal SM8550 kernel
+name: Build universal SM8550 AOSP kernel
 
 on:
   workflow_dispatch:
@@ -19,11 +19,9 @@ jobs:
       fail-fast: false
       matrix:
         mode:
-          - vanilla
           - ksun
           - susfs
         rom:
-          - oneui
           - aosp
 
     steps:
