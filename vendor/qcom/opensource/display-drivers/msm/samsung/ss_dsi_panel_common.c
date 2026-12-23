@@ -7996,11 +7996,6 @@ skip_bl_update:
 
 	mutex_unlock(&vdd->bl_lock);
 
-#ifdef CONFIG_HYBRID_DC_DIMMING
-	if (!ret && backlight_origin == BACKLIGHT_NORMAL)
-		ss_pwm_apply_override(vdd);
-#endif
-
 	return ret;
 }
 
@@ -8207,44 +8202,74 @@ void ss_write_mtp(struct samsung_display_driver_data *vdd, int len, u8 *buf)
 }
 
 #ifdef CONFIG_HYBRID_DC_DIMMING
-static DEFINE_MUTEX(ss_pwm_tx_lock);
+static DEFINE_SPINLOCK(ss_pwm_state_lock);
 
-static u8 ss_pwm_bd_buf[6] = { 0xBD, 0xE3, 0x21, 0x01, 0x03, 0x03 };
-static u8 ss_pwm_commit_buf[2] = { 0xF7, 0x0F };
-static u8 ss_pwm_gpara_aor_en[4] = { 0xB0, 0x01, 0x9F, 0x98 };
-static u8 ss_pwm_aor_en_buf[2] = { 0x98, 0x01 };
-static u8 ss_pwm_aor_dis_buf[2] = { 0x98, 0x00 };
-static u8 ss_pwm_gpara_aor_val[4] = { 0xB0, 0x01, 0xA0, 0x98 };
-static u8 ss_pwm_aor_val_buf[4] = { 0x98, 0x01, 0xF8, 0x01 };
-
+static u8 ss_pwm_bd_cfg[5] = { 0xE3, 0x21, 0x01, 0x03, 0x03 };
 static bool ss_pwm_bd_active;
 static int ss_pwm_freq_hz = 240;
 static bool ss_pwm_aor_active;
+static bool ss_pwm_aor_auto_safe;
 static int ss_pwm_aor_lines;
 
-int ss_pwm_get_safe_min_aor(u8 bd1)
+/* Dedicated static TX buffers used only inside ss_pwm_patch_cmd_set(). */
+static u8 ss_pwm_bd3_tx[3] = { 0xBD, 0xE3, 0x21 };
+static u8 ss_pwm_bd6_tx[6] = { 0xBD, 0xE3, 0x21, 0x01, 0x03, 0x03 };
+static u8 ss_pwm_aor_en_tx[2] = { 0x98, 0x01 };
+static u8 ss_pwm_aor_val_tx[4] = { 0x98, 0x01, 0xF8, 0x01 };
+static bool ss_pwm_bd_raw_dirty;
+
+int ss_pwm_get_safe_min_aor_rr(u8 bd1, int cur_rr)
 {
+	if (cur_rr == 96) {
+		switch (bd1) {
+		case 0x23:
+			return 320; /* ~480Hz mode = 384Hz @ 96Hz */
+		case 0x24:
+			return 280; /* ~600Hz mode = 480Hz @ 96Hz */
+		case 0x25:
+		case 0x26:
+			return 240;
+		case 0x27:
+			return 220; /* ~720Hz mode = 576Hz @ 96Hz */
+		case 0x28:
+			return 185;
+		case 0x29:
+			return 165; /* ~960Hz mode = 768Hz @ 96Hz */
+		case 0x2A:
+			return 155;
+		case 0x2B:
+			return 140;
+		default:
+			return SS_PWM_AOR_STOCK_96HS;
+		}
+	}
+
 	switch (bd1) {
 	case 0x23:
-		return 256; /* 0x0100 (~480Hz) */
+		return 256; /* 0x0100 (~480Hz @ 120Hz) */
 	case 0x24:
-		return 224; /* 0x00E0 (~600Hz) */
+		return 224; /* 0x00E0 (~600Hz @ 120Hz) */
 	case 0x25:
 	case 0x26:
-		return 192; /* 0x00C0 (~720Hz) */
+		return 192; /* 0x00C0 (~660-700Hz @ 120Hz) */
 	case 0x27:
-		return 176; /* 0x00B0 (~720Hz) */
+		return 176; /* 0x00B0 (~720Hz @ 120Hz) */
 	case 0x28:
-		return 148; /* 0x0094 (~850Hz) */
+		return 148; /* 0x0094 (~850Hz @ 120Hz) */
 	case 0x29:
-		return 132; /* 0x0084 (~960Hz) */
+		return 132; /* 0x0084 (~960Hz @ 120Hz) */
 	case 0x2A:
-		return 124; /* 0x007C (~1040Hz) */
+		return 124; /* 0x007C (~1040Hz @ 120Hz) */
 	case 0x2B:
-		return 112; /* 0x0070 (~1200Hz) */
+		return 112; /* 0x0070 (~1200Hz @ 120Hz) */
 	default:
 		return SS_PWM_AOR_STOCK_120HS;
 	}
+}
+
+int ss_pwm_get_safe_min_aor(u8 bd1)
+{
+	return ss_pwm_get_safe_min_aor_rr(bd1, 120);
 }
 
 static int ss_pwm_bd1_to_hz(u8 bd1)
@@ -8271,17 +8296,7 @@ static int ss_pwm_bd1_to_hz(u8 bd1)
 	}
 }
 
-static void ss_pwm_send_pkt_locked(struct samsung_display_driver_data *vdd,
-				   struct dsi_panel_cmd_set *tx_cmds,
-				   u8 *buf, int len)
-{
-	tx_cmds->cmds[0].msg.tx_len = len;
-	tx_cmds->cmds[0].ss_txbuf = buf;
-	tx_cmds->cmds[0].msg.tx_buf = buf;
-	ss_send_cmd(vdd, TX_MTP_WRITE_SYSFS);
-}
-
-static bool ss_pwm_can_tx(struct samsung_display_driver_data *vdd)
+static bool ss_pwm_can_trigger_bl(struct samsung_display_driver_data *vdd)
 {
 	if (IS_ERR_OR_NULL(vdd))
 		return false;
@@ -8297,122 +8312,187 @@ static bool ss_pwm_can_tx(struct samsung_display_driver_data *vdd)
 	return true;
 }
 
-void ss_pwm_apply_override(struct samsung_display_driver_data *vdd)
+void ss_pwm_patch_cmd_set(struct samsung_display_driver_data *vdd,
+			  struct ss_cmd_set *set)
 {
-	struct dsi_panel_cmd_set *tx_cmds;
+	struct cmd_ref_state *st;
+	struct ss_cmd_desc *cmd;
+	struct ss_cmd_desc *prev;
+	unsigned long flags;
+	u8 bd_bytes[5];
+	bool bd_active;
+	bool aor_active;
+	bool aor_auto_safe;
+	bool want_high_pwm;
+	bool want_manual_aor;
+	bool has_extra_bd;
+	int aor_lines;
+	int cur_rr;
+	int bl_level;
 	int min_aor;
-	int aor;
+	int max_aor;
+	int aor = 0;
+	u32 i;
 
-	if (!READ_ONCE(ss_pwm_bd_active) && !READ_ONCE(ss_pwm_aor_active))
+	if (IS_ERR_OR_NULL(vdd) || !set || !set->cmds || !set->count)
 		return;
 
-	if (!ss_pwm_can_tx(vdd))
+	spin_lock_irqsave(&ss_pwm_state_lock, flags);
+	bd_active = ss_pwm_bd_active;
+	aor_active = ss_pwm_aor_active;
+	aor_auto_safe = ss_pwm_aor_auto_safe;
+	aor_lines = ss_pwm_aor_lines;
+	memcpy(bd_bytes, ss_pwm_bd_cfg, sizeof(bd_bytes));
+	spin_unlock_irqrestore(&ss_pwm_state_lock, flags);
+
+	if (!bd_active && !aor_active && !ss_pwm_bd_raw_dirty)
 		return;
 
-	mutex_lock(&ss_pwm_tx_lock);
+	st = &vdd->cmd_ref_state;
+	cur_rr = st->cur_refresh_rate;
+	bl_level = st->bl_level;
 
-	if (!ss_pwm_bd_active && !ss_pwm_aor_active) {
-		mutex_unlock(&ss_pwm_tx_lock);
-		return;
-	}
+	want_high_pwm = bd_active &&
+			cur_rr >= 96 &&
+			bl_level > 0 &&
+			!st->lpm_ongoing &&
+			!st->is_hbm &&
+			!st->hmt_on &&
+			!vdd->br_info.common_br.finger_mask_hbm_on;
 
-	tx_cmds = ss_get_cmds(vdd, TX_MTP_WRITE_SYSFS);
-	if (SS_IS_CMDS_NULL(tx_cmds) || !tx_cmds->cmds) {
-		LCD_ERR(vdd, "pwm_override: no cmds for TX_MTP_WRITE_SYSFS\n");
-		mutex_unlock(&ss_pwm_tx_lock);
-		return;
-	}
+	want_manual_aor = want_high_pwm &&
+			  aor_active &&
+			  bd_bytes[1] >= 0x23 &&
+			  bl_level >= EXPO_DEFAULT_THRESHOLD;
 
-	ss_send_cmd(vdd, TX_LEVEL0_KEY_ENABLE);
-	ss_send_cmd(vdd, TX_LEVEL1_KEY_ENABLE);
-	ss_send_cmd(vdd, TX_LEVEL2_KEY_ENABLE);
+	has_extra_bd = (bd_bytes[2] != 0x01 ||
+			bd_bytes[3] != 0x03 ||
+			bd_bytes[4] != 0x03);
 
-	if (ss_pwm_aor_active && ss_pwm_bd_active &&
-	    ss_pwm_bd_buf[2] >= 0x23) {
+	if (want_manual_aor) {
 		min_aor = max_t(int, SS_PWM_AOR_ABS_MIN,
-				ss_pwm_get_safe_min_aor(ss_pwm_bd_buf[2]));
-		aor = clamp_t(int, ss_pwm_aor_lines,
-			      min_aor, SS_PWM_AOR_STOCK_120HS);
-		ss_pwm_aor_val_buf[1] = (u8)((aor >> 8) & 0xFF);
-		ss_pwm_aor_val_buf[2] = (u8)(aor & 0xFF);
-		ss_pwm_send_pkt_locked(vdd, tx_cmds, ss_pwm_gpara_aor_en,
-				       sizeof(ss_pwm_gpara_aor_en));
-		ss_pwm_send_pkt_locked(vdd, tx_cmds, ss_pwm_aor_en_buf,
-				       sizeof(ss_pwm_aor_en_buf));
-		ss_pwm_send_pkt_locked(vdd, tx_cmds, ss_pwm_gpara_aor_val,
-				       sizeof(ss_pwm_gpara_aor_val));
-		ss_pwm_send_pkt_locked(vdd, tx_cmds, ss_pwm_aor_val_buf,
-				       sizeof(ss_pwm_aor_val_buf));
+				ss_pwm_get_safe_min_aor_rr(bd_bytes[1], cur_rr));
+		max_aor = (cur_rr == 96) ?
+			  SS_PWM_AOR_STOCK_96HS : SS_PWM_AOR_STOCK_120HS;
+		aor = aor_auto_safe ?
+		      min_aor : clamp_t(int, aor_lines, min_aor, max_aor);
 	}
 
-	if (ss_pwm_bd_active) {
-		ss_pwm_send_pkt_locked(vdd, tx_cmds, ss_pwm_bd_buf,
-				       sizeof(ss_pwm_bd_buf));
+	for (i = 0; i < set->count; i++) {
+		cmd = &set->cmds[i];
+		if (cmd->skip_by_cond || !cmd->txbuf || !cmd->qc_cmd)
+			continue;
+
+		prev = (i > 0) ? &set->cmds[i - 1] : NULL;
+
+		/* Match 1: standalone W 0xBD <0xE3|0xE1> 0x21 (not preceded by gpara 0xB0) */
+		if (cmd->tx_len == 3 &&
+		    cmd->txbuf[0] == 0xBD &&
+		    (cmd->txbuf[1] == 0xE3 || cmd->txbuf[1] == 0xE1) &&
+		    !(prev && prev->txbuf && prev->txbuf[0] == 0xB0)) {
+			if (want_high_pwm) {
+				if (has_extra_bd) {
+					ss_pwm_bd6_tx[0] = 0xBD;
+					ss_pwm_bd6_tx[1] = bd_bytes[0];
+					ss_pwm_bd6_tx[2] = bd_bytes[1];
+					ss_pwm_bd6_tx[3] = bd_bytes[2];
+					ss_pwm_bd6_tx[4] = bd_bytes[3];
+					ss_pwm_bd6_tx[5] = bd_bytes[4];
+					cmd->qc_cmd->msg.tx_buf = ss_pwm_bd6_tx;
+					cmd->qc_cmd->msg.tx_len = sizeof(ss_pwm_bd6_tx);
+					ss_pwm_bd_raw_dirty = true;
+				} else {
+					ss_pwm_bd3_tx[0] = 0xBD;
+					ss_pwm_bd3_tx[1] = bd_bytes[0];
+					ss_pwm_bd3_tx[2] = bd_bytes[1];
+					cmd->qc_cmd->msg.tx_buf = ss_pwm_bd3_tx;
+					cmd->qc_cmd->msg.tx_len = sizeof(ss_pwm_bd3_tx);
+				}
+			} else if (ss_pwm_bd_raw_dirty) {
+				ss_pwm_bd6_tx[0] = 0xBD;
+				ss_pwm_bd6_tx[1] = 0xE3;
+				ss_pwm_bd6_tx[2] = 0x21;
+				ss_pwm_bd6_tx[3] = 0x01;
+				ss_pwm_bd6_tx[4] = 0x03;
+				ss_pwm_bd6_tx[5] = 0x03;
+				cmd->qc_cmd->msg.tx_buf = ss_pwm_bd6_tx;
+				cmd->qc_cmd->msg.tx_len = sizeof(ss_pwm_bd6_tx);
+				ss_pwm_bd_raw_dirty = false;
+			} else {
+				cmd->qc_cmd->msg.tx_buf = cmd->txbuf;
+				cmd->qc_cmd->msg.tx_len = cmd->tx_len;
+			}
+			continue;
+		}
+
+		/* Match 2: B0 01 9F 98 -> W 0x98 <00|01> (Manual AOR enable) */
+		if (cmd->tx_len == 2 &&
+		    cmd->txbuf[0] == 0x98 &&
+		    prev && prev->txbuf && prev->tx_len == 4 &&
+		    prev->txbuf[0] == 0xB0 &&
+		    prev->txbuf[1] == 0x01 &&
+		    prev->txbuf[2] == 0x9F &&
+		    prev->txbuf[3] == 0x98) {
+			if (want_manual_aor) {
+				ss_pwm_aor_en_tx[0] = 0x98;
+				ss_pwm_aor_en_tx[1] = 0x01;
+				cmd->qc_cmd->msg.tx_buf = ss_pwm_aor_en_tx;
+				cmd->qc_cmd->msg.tx_len = sizeof(ss_pwm_aor_en_tx);
+			} else {
+				cmd->qc_cmd->msg.tx_buf = cmd->txbuf;
+				cmd->qc_cmd->msg.tx_len = cmd->tx_len;
+			}
+			continue;
+		}
+
+		/* Match 3: B0 01 A0 98 -> W 0x98 <HI> <LO> 0x01 (Manual AOR lines) */
+		if (cmd->tx_len == 4 &&
+		    cmd->txbuf[0] == 0x98 &&
+		    prev && prev->txbuf && prev->tx_len == 4 &&
+		    prev->txbuf[0] == 0xB0 &&
+		    prev->txbuf[1] == 0x01 &&
+		    prev->txbuf[2] == 0xA0 &&
+		    prev->txbuf[3] == 0x98) {
+			if (want_manual_aor) {
+				ss_pwm_aor_val_tx[0] = 0x98;
+				ss_pwm_aor_val_tx[1] = (u8)((aor >> 8) & 0xFF);
+				ss_pwm_aor_val_tx[2] = (u8)(aor & 0xFF);
+				ss_pwm_aor_val_tx[3] = 0x01;
+				cmd->qc_cmd->msg.tx_buf = ss_pwm_aor_val_tx;
+				cmd->qc_cmd->msg.tx_len = sizeof(ss_pwm_aor_val_tx);
+			} else {
+				cmd->qc_cmd->msg.tx_buf = cmd->txbuf;
+				cmd->qc_cmd->msg.tx_len = cmd->tx_len;
+			}
+		}
 	}
-
-	ss_pwm_send_pkt_locked(vdd, tx_cmds, ss_pwm_commit_buf,
-			       sizeof(ss_pwm_commit_buf));
-
-	ss_send_cmd(vdd, TX_LEVEL2_KEY_DISABLE);
-	ss_send_cmd(vdd, TX_LEVEL1_KEY_DISABLE);
-	ss_send_cmd(vdd, TX_LEVEL0_KEY_DISABLE);
-
-	mutex_unlock(&ss_pwm_tx_lock);
 }
 
 void ss_pwm_reset_override(struct samsung_display_driver_data *vdd)
 {
-	struct dsi_panel_cmd_set *tx_cmds;
+	unsigned long flags;
 
-	mutex_lock(&ss_pwm_tx_lock);
-
-	ss_pwm_bd_buf[0] = 0xBD;
-	ss_pwm_bd_buf[1] = 0xE3;
-	ss_pwm_bd_buf[2] = 0x21;
-	ss_pwm_bd_buf[3] = 0x01;
-	ss_pwm_bd_buf[4] = 0x03;
-	ss_pwm_bd_buf[5] = 0x03;
-	WRITE_ONCE(ss_pwm_bd_active, false);
+	spin_lock_irqsave(&ss_pwm_state_lock, flags);
+	ss_pwm_bd_cfg[0] = 0xE3;
+	ss_pwm_bd_cfg[1] = 0x21;
+	ss_pwm_bd_cfg[2] = 0x01;
+	ss_pwm_bd_cfg[3] = 0x03;
+	ss_pwm_bd_cfg[4] = 0x03;
+	ss_pwm_bd_active = false;
 	ss_pwm_freq_hz = 240;
-	WRITE_ONCE(ss_pwm_aor_active, false);
+	ss_pwm_aor_active = false;
+	ss_pwm_aor_auto_safe = false;
 	ss_pwm_aor_lines = 0;
+	spin_unlock_irqrestore(&ss_pwm_state_lock, flags);
 
-	if (!IS_ERR_OR_NULL(vdd) && ss_is_ready_to_send_cmd(vdd) &&
-	    !ss_is_panel_lpm(vdd)) {
-		tx_cmds = ss_get_cmds(vdd, TX_MTP_WRITE_SYSFS);
-		if (!SS_IS_CMDS_NULL(tx_cmds) && tx_cmds->cmds) {
-			ss_send_cmd(vdd, TX_LEVEL0_KEY_ENABLE);
-			ss_send_cmd(vdd, TX_LEVEL1_KEY_ENABLE);
-			ss_send_cmd(vdd, TX_LEVEL2_KEY_ENABLE);
-
-			ss_pwm_send_pkt_locked(vdd, tx_cmds,
-					       ss_pwm_gpara_aor_en,
-					       sizeof(ss_pwm_gpara_aor_en));
-			ss_pwm_send_pkt_locked(vdd, tx_cmds,
-					       ss_pwm_aor_dis_buf,
-					       sizeof(ss_pwm_aor_dis_buf));
-			ss_pwm_send_pkt_locked(vdd, tx_cmds,
-					       ss_pwm_bd_buf,
-					       sizeof(ss_pwm_bd_buf));
-			ss_pwm_send_pkt_locked(vdd, tx_cmds,
-					       ss_pwm_commit_buf,
-					       sizeof(ss_pwm_commit_buf));
-
-			ss_send_cmd(vdd, TX_LEVEL2_KEY_DISABLE);
-			ss_send_cmd(vdd, TX_LEVEL1_KEY_DISABLE);
-			ss_send_cmd(vdd, TX_LEVEL0_KEY_DISABLE);
-		}
-	}
-
-	mutex_unlock(&ss_pwm_tx_lock);
-
-	if (ss_pwm_can_tx(vdd))
+	if (ss_pwm_can_trigger_bl(vdd))
 		ss_brightness_dcs(vdd, USE_CURRENT_BL_LEVEL, BACKLIGHT_NORMAL);
 }
 
 int ss_pwm_set_bd_cmd(struct samsung_display_driver_data *vdd,
 		      const u8 bytes[5], bool active)
 {
+	unsigned long flags;
 	int safe_min;
 
 	if (!active) {
@@ -8428,37 +8508,36 @@ int ss_pwm_set_bd_cmd(struct samsung_display_driver_data *vdd,
 		return -EINVAL;
 	}
 
-	mutex_lock(&ss_pwm_tx_lock);
-	ss_pwm_bd_buf[0] = 0xBD;
-	ss_pwm_bd_buf[1] = bytes[0];
-	ss_pwm_bd_buf[2] = bytes[1];
-	ss_pwm_bd_buf[3] = bytes[2];
-	ss_pwm_bd_buf[4] = bytes[3];
-	ss_pwm_bd_buf[5] = bytes[4];
-	WRITE_ONCE(ss_pwm_bd_active, true);
+	spin_lock_irqsave(&ss_pwm_state_lock, flags);
+	memcpy(ss_pwm_bd_cfg, bytes, sizeof(ss_pwm_bd_cfg));
+	ss_pwm_bd_active = true;
 	ss_pwm_freq_hz = ss_pwm_bd1_to_hz(bytes[1]);
 
 	if (bytes[1] < 0x23) {
-		WRITE_ONCE(ss_pwm_aor_active, false);
+		ss_pwm_aor_active = false;
+		ss_pwm_aor_auto_safe = false;
 		ss_pwm_aor_lines = 0;
-	} else if (ss_pwm_aor_active) {
-		safe_min = ss_pwm_get_safe_min_aor(bytes[1]);
+	} else if (ss_pwm_aor_active && !ss_pwm_aor_auto_safe) {
+		safe_min = ss_pwm_get_safe_min_aor_rr(bytes[1], 120);
 		if (ss_pwm_aor_lines < safe_min)
 			ss_pwm_aor_lines = safe_min;
 	}
-	mutex_unlock(&ss_pwm_tx_lock);
+	spin_unlock_irqrestore(&ss_pwm_state_lock, flags);
 
 	LCD_INFO(vdd, "pwm_bd_cmd: active BD %02x %02x %02x %02x %02x (~%dHz)\n",
 		 bytes[0], bytes[1], bytes[2], bytes[3], bytes[4],
 		 ss_pwm_bd1_to_hz(bytes[1]));
 
-	ss_pwm_apply_override(vdd);
+	if (ss_pwm_can_trigger_bl(vdd))
+		ss_brightness_dcs(vdd, USE_CURRENT_BL_LEVEL, BACKLIGHT_NORMAL);
+
 	return 0;
 }
 
 int ss_pwm_set_freq_mode(struct samsung_display_driver_data *vdd, int hz)
 {
-	u8 bytes[5] = { 0xE1, 0x21, 0x01, 0x03, 0x03 };
+	/* Use Samsung native 0xE3 (Auto-LFD) for smooth scrolling */
+	u8 bytes[5] = { 0xE3, 0x21, 0x01, 0x03, 0x03 };
 
 	switch (hz) {
 	case 0:
@@ -8468,6 +8547,9 @@ int ss_pwm_set_freq_mode(struct samsung_display_driver_data *vdd, int hz)
 	case 1:
 	case 480:
 		bytes[1] = 0x23;
+		break;
+	case 600:
+		bytes[1] = 0x24;
 		break;
 	case 2:
 	case 720:
@@ -8499,87 +8581,74 @@ int ss_pwm_set_freq_mode(struct samsung_display_driver_data *vdd, int hz)
 int ss_pwm_set_aor_override(struct samsung_display_driver_data *vdd,
 			    int aor_lines, bool auto_safe)
 {
-	struct dsi_panel_cmd_set *tx_cmds;
+	unsigned long flags;
+	int cur_rr;
 	int min_aor;
+	int max_aor;
 	int clamped;
 
 	if (!auto_safe && aor_lines == 0) {
-		mutex_lock(&ss_pwm_tx_lock);
-		WRITE_ONCE(ss_pwm_aor_active, false);
+		spin_lock_irqsave(&ss_pwm_state_lock, flags);
+		ss_pwm_aor_active = false;
+		ss_pwm_aor_auto_safe = false;
 		ss_pwm_aor_lines = 0;
+		spin_unlock_irqrestore(&ss_pwm_state_lock, flags);
 
-		if (!IS_ERR_OR_NULL(vdd) && ss_is_ready_to_send_cmd(vdd) &&
-		    !ss_is_panel_lpm(vdd)) {
-			tx_cmds = ss_get_cmds(vdd, TX_MTP_WRITE_SYSFS);
-			if (!SS_IS_CMDS_NULL(tx_cmds) && tx_cmds->cmds) {
-				ss_send_cmd(vdd, TX_LEVEL0_KEY_ENABLE);
-				ss_send_cmd(vdd, TX_LEVEL1_KEY_ENABLE);
-				ss_send_cmd(vdd, TX_LEVEL2_KEY_ENABLE);
-
-				ss_pwm_send_pkt_locked(vdd, tx_cmds,
-						       ss_pwm_gpara_aor_en,
-						       sizeof(ss_pwm_gpara_aor_en));
-				ss_pwm_send_pkt_locked(vdd, tx_cmds,
-						       ss_pwm_aor_dis_buf,
-						       sizeof(ss_pwm_aor_dis_buf));
-				ss_pwm_send_pkt_locked(vdd, tx_cmds,
-						       ss_pwm_commit_buf,
-						       sizeof(ss_pwm_commit_buf));
-
-				ss_send_cmd(vdd, TX_LEVEL2_KEY_DISABLE);
-				ss_send_cmd(vdd, TX_LEVEL1_KEY_DISABLE);
-				ss_send_cmd(vdd, TX_LEVEL0_KEY_DISABLE);
-			}
-		}
-		mutex_unlock(&ss_pwm_tx_lock);
-
-		if (ss_pwm_can_tx(vdd))
+		if (ss_pwm_can_trigger_bl(vdd))
 			ss_brightness_dcs(vdd, USE_CURRENT_BL_LEVEL,
 					  BACKLIGHT_NORMAL);
 		return 0;
 	}
 
-	mutex_lock(&ss_pwm_tx_lock);
-	if (!ss_pwm_bd_active || ss_pwm_bd_buf[2] < 0x23) {
-		mutex_unlock(&ss_pwm_tx_lock);
+	cur_rr = (!IS_ERR_OR_NULL(vdd) && vdd->vrr.cur_refresh_rate == 96) ?
+		 96 : 120;
+
+	spin_lock_irqsave(&ss_pwm_state_lock, flags);
+	if (!ss_pwm_bd_active || ss_pwm_bd_cfg[1] < 0x23) {
+		spin_unlock_irqrestore(&ss_pwm_state_lock, flags);
 		LCD_ERR(vdd, "pwm_aor: enable high PWM (>=480Hz / BD1>=0x23) first\n");
 		return -EINVAL;
 	}
 
 	min_aor = max_t(int, SS_PWM_AOR_ABS_MIN,
-			ss_pwm_get_safe_min_aor(ss_pwm_bd_buf[2]));
-	clamped = auto_safe ? min_aor :
-		clamp_t(int, aor_lines, min_aor, SS_PWM_AOR_STOCK_120HS);
+			ss_pwm_get_safe_min_aor_rr(ss_pwm_bd_cfg[1], cur_rr));
+	max_aor = (cur_rr == 96) ?
+		  SS_PWM_AOR_STOCK_96HS : SS_PWM_AOR_STOCK_120HS;
+	clamped = auto_safe ? min_aor : clamp_t(int, aor_lines, min_aor, max_aor);
+	ss_pwm_aor_active = true;
+	ss_pwm_aor_auto_safe = auto_safe;
 	ss_pwm_aor_lines = clamped;
-	WRITE_ONCE(ss_pwm_aor_active, true);
-	mutex_unlock(&ss_pwm_tx_lock);
+	spin_unlock_irqrestore(&ss_pwm_state_lock, flags);
 
-	LCD_INFO(vdd, "pwm_aor: active=%d lines (0x%04x, safe_min=%d, stock=%d)\n",
-		 clamped, clamped, min_aor, SS_PWM_AOR_STOCK_120HS);
+	LCD_INFO(vdd, "pwm_aor: active=%d (auto_safe=%d, rr=%d, safe_min=%d, stock=%d)\n",
+		 clamped, auto_safe ? 1 : 0, cur_rr, min_aor, max_aor);
 
-	ss_pwm_apply_override(vdd);
+	if (ss_pwm_can_trigger_bl(vdd))
+		ss_brightness_dcs(vdd, USE_CURRENT_BL_LEVEL, BACKLIGHT_NORMAL);
+
 	return 0;
 }
 
 void ss_pwm_get_state(bool *bd_active, u8 bd_bytes[5],
-		      bool *aor_active, int *aor_lines, int *freq_hz)
+		      bool *aor_active, bool *aor_auto_safe,
+		      int *aor_lines, int *freq_hz)
 {
-	int i;
+	unsigned long flags;
 
-	mutex_lock(&ss_pwm_tx_lock);
+	spin_lock_irqsave(&ss_pwm_state_lock, flags);
 	if (bd_active)
 		*bd_active = ss_pwm_bd_active;
-	if (bd_bytes) {
-		for (i = 0; i < 5; i++)
-			bd_bytes[i] = ss_pwm_bd_buf[i + 1];
-	}
+	if (bd_bytes)
+		memcpy(bd_bytes, ss_pwm_bd_cfg, 5);
 	if (aor_active)
 		*aor_active = ss_pwm_aor_active;
+	if (aor_auto_safe)
+		*aor_auto_safe = ss_pwm_aor_auto_safe;
 	if (aor_lines)
 		*aor_lines = ss_pwm_aor_lines;
 	if (freq_hz)
 		*freq_hz = ss_pwm_freq_hz;
-	mutex_unlock(&ss_pwm_tx_lock);
+	spin_unlock_irqrestore(&ss_pwm_state_lock, flags);
 }
 #endif
 
@@ -9570,11 +9639,6 @@ vrr_end:
 	SDE_ATRACE_END(trace_name);
 
 	mutex_unlock(&vrr->vrr_lock);
-
-#ifdef CONFIG_HYBRID_DC_DIMMING
-	if (!ret)
-		ss_pwm_apply_override(vdd);
-#endif
 
 	if (vrr->lfd.support_lfd)
 #if IS_ENABLED(CONFIG_SEC_PANEL_NOTIFIER_V2)

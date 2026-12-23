@@ -6358,7 +6358,7 @@ static ssize_t ss_pwm_bd_cmd_show(struct device *dev,
 	bool bd_active = false;
 	u8 bytes[5];
 
-	ss_pwm_get_state(&bd_active, bytes, NULL, NULL, NULL);
+	ss_pwm_get_state(&bd_active, bytes, NULL, NULL, NULL, NULL);
 	if (bd_active) {
 		return scnprintf(buf, PAGE_SIZE,
 				 "active: %02x %02x %02x %02x %02x\n",
@@ -6416,9 +6416,9 @@ static ssize_t ss_pwm_freq_mode_show(struct device *dev,
 	u8 bytes[5];
 	int freq_hz = 240;
 
-	ss_pwm_get_state(&bd_active, bytes, NULL, NULL, &freq_hz);
+	ss_pwm_get_state(&bd_active, bytes, NULL, NULL, NULL, &freq_hz);
 	return scnprintf(buf, PAGE_SIZE,
-			 "%s (%dhz, bd1=0x%02x) [modes: stock/240 480 720 850 960 1040 1200]\n",
+			 "%s (%dhz, bd1=0x%02x) [modes: stock/240 480 600 720 850 960 1040 1200]\n",
 			 bd_active ? "active" : "stock", freq_hz, bytes[1]);
 }
 
@@ -6457,24 +6457,37 @@ static ssize_t ss_pwm_freq_mode_store(struct device *dev,
 static ssize_t ss_pwm_aor_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
+	struct samsung_display_driver_data *vdd =
+		(struct samsung_display_driver_data *)dev_get_drvdata(dev);
 	u8 bytes[5];
 	bool aor_active = false;
+	bool aor_auto_safe = false;
 	int aor_lines = 0;
+	int cur_rr;
 	int safe_min;
+	int stock_max;
+	int disp_lines;
 
-	ss_pwm_get_state(NULL, bytes, &aor_active, &aor_lines, NULL);
-	safe_min = ss_pwm_get_safe_min_aor(bytes[1]);
+	cur_rr = (!IS_ERR_OR_NULL(vdd) && vdd->vrr.cur_refresh_rate == 96) ?
+		 96 : 120;
+	ss_pwm_get_state(NULL, bytes, &aor_active, &aor_auto_safe,
+			 &aor_lines, NULL);
+	safe_min = ss_pwm_get_safe_min_aor_rr(bytes[1], cur_rr);
+	stock_max = (cur_rr == 96) ?
+		    SS_PWM_AOR_STOCK_96HS : SS_PWM_AOR_STOCK_120HS;
 
 	if (aor_active) {
+		disp_lines = aor_auto_safe ? safe_min : aor_lines;
 		return scnprintf(buf, PAGE_SIZE,
-				 "active: %d (0x%04x, safe_min=%d, stock_max=%d, bd1=0x%02x)\n",
-				 aor_lines, aor_lines, safe_min,
-				 SS_PWM_AOR_STOCK_120HS, bytes[1]);
+				 "active: %d (%s0x%04x, safe_min=%d, stock_max=%d, rr=%d, bd1=0x%02x)\n",
+				 disp_lines, aor_auto_safe ? "auto_safe, " : "",
+				 disp_lines, safe_min, stock_max,
+				 cur_rr, bytes[1]);
 	}
 
 	return scnprintf(buf, PAGE_SIZE,
-			 "stock (safe_min=%d, stock_max=%d, bd1=0x%02x)\n",
-			 safe_min, SS_PWM_AOR_STOCK_120HS, bytes[1]);
+			 "stock (safe_min=%d, stock_max=%d, rr=%d, bd1=0x%02x)\n",
+			 safe_min, stock_max, cur_rr, bytes[1]);
 }
 
 static ssize_t ss_pwm_aor_store(struct device *dev,

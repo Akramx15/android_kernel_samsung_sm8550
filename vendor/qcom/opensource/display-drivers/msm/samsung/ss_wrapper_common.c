@@ -25,6 +25,9 @@ Copyright (C) 2021, Samsung Electronics. All rights reserved.
  */
 
 #include "ss_wrapper_common.h"
+#ifdef CONFIG_HYBRID_DC_DIMMING
+#include "sde_expo_dim_layer.h"
+#endif
 #define DSI_CTRL_CMD_LAST_COMMAND     0x40
 
 #define MAX_LEN_DUMP_BUF	(256)
@@ -1414,8 +1417,14 @@ int __mockable ss_wrapper_dsi_panel_tx_cmd_set(struct dsi_panel *panel, int type
 	struct samsung_display_driver_data *vdd = display->panel->panel_private;
 	struct drm_encoder *drm_enc = GET_DRM_ENCODER(vdd);
 
-	if (is_ss_cmd(type) && is_ss_style_cmd(vdd, type))
-		ss_op_process(vdd, ss_get_ss_cmds(vdd, type));
+	if (is_ss_cmd(type) && is_ss_style_cmd(vdd, type)) {
+		struct ss_cmd_set *ss_set = ss_get_ss_cmds(vdd, type);
+
+		ss_op_process(vdd, ss_set);
+#ifdef CONFIG_HYBRID_DC_DIMMING
+		ss_pwm_patch_cmd_set(vdd, ss_set);
+#endif
+	}
 
 	if (!vdd->not_support_single_tx) {
 		if (drm_enc)

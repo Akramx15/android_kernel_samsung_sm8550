@@ -19,9 +19,11 @@
 #define SS_PWM_BD1_MIN		0x21
 #define SS_PWM_BD1_MAX		0x2B
 #define SS_PWM_AOR_STOCK_120HS	0x01F8
+#define SS_PWM_AOR_STOCK_96HS	0x0276
 #define SS_PWM_AOR_ABS_MIN	0x0060
 
 struct samsung_display_driver_data;
+struct ss_cmd_set;
 
 bool expo_get_dc_dimming(void);
 void expo_set_dc_dimming(bool enable);
@@ -31,15 +33,18 @@ int expo_get_dim_alpha(void);
 void expo_reset_dim_alpha(void);
 int expo_map_dim_level(int level);
 
-void ss_pwm_apply_override(struct samsung_display_driver_data *vdd);
+void ss_pwm_patch_cmd_set(struct samsung_display_driver_data *vdd,
+			  struct ss_cmd_set *set);
 void ss_pwm_reset_override(struct samsung_display_driver_data *vdd);
 int ss_pwm_set_bd_cmd(struct samsung_display_driver_data *vdd,
 		      const u8 bytes[5], bool active);
 int ss_pwm_set_freq_mode(struct samsung_display_driver_data *vdd, int hz);
 int ss_pwm_set_aor_override(struct samsung_display_driver_data *vdd,
 			    int aor_lines, bool auto_safe);
+int ss_pwm_get_safe_min_aor_rr(u8 bd1, int cur_rr);
 int ss_pwm_get_safe_min_aor(u8 bd1);
 void ss_pwm_get_state(bool *bd_active, u8 bd_bytes[5],
-		      bool *aor_active, int *aor_lines, int *freq_hz);
+		      bool *aor_active, bool *aor_auto_safe,
+		      int *aor_lines, int *freq_hz);
 
 #endif /* SDE_EXPO_DIM_LAYER_H */
