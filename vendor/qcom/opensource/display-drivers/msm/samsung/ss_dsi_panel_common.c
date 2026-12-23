@@ -4064,6 +4064,10 @@ int ss_panel_on_post(struct samsung_display_driver_data *vdd)
 
 	ss_set_panel_state(vdd, PANEL_PWR_ON);
 
+#ifdef CONFIG_HYBRID_DC_DIMMING
+	ss_pwm_on_panel_wake(vdd);
+#endif
+
 	if (vdd->poc_driver.check_read_case)
 		vdd->poc_driver.read_case = vdd->poc_driver.check_read_case(vdd);
 
@@ -4160,6 +4164,10 @@ int ss_panel_off_post(struct samsung_display_driver_data *vdd)
 
 	LCD_INFO(vdd, "- : mdp underrun: %d\n", vdd->cnt_mdp_clk_underflow);
 	SS_XLOG(vdd->cnt_mdp_clk_underflow);
+
+#ifdef CONFIG_HYBRID_DC_DIMMING
+	ss_pwm_on_panel_off();
+#endif
 
 	return ret;
 }
@@ -7127,6 +7135,10 @@ void ss_panel_lpm_ctrl(struct samsung_display_driver_data *vdd, int enable)
 		ss_set_panel_state(vdd, PANEL_PWR_LPM);
 		mutex_unlock(&vdd->bl_lock);
 
+#ifdef CONFIG_HYBRID_DC_DIMMING
+		ss_pwm_on_panel_off();
+#endif
+
 		/* Update mdnie to disable mdnie operation by scenario at AOD display status. */
 		if (vdd->mdnie.support_mdnie) {
 			update_dsi_tcon_mdnie_register(vdd);
@@ -7161,6 +7173,10 @@ void ss_panel_lpm_ctrl(struct samsung_display_driver_data *vdd, int enable)
 		}
 		else
 			ss_brightness_dcs(vdd, USE_CURRENT_BL_LEVEL, BACKLIGHT_NORMAL);
+
+#ifdef CONFIG_HYBRID_DC_DIMMING
+		ss_pwm_on_panel_wake(vdd);
+#endif
 
 		if (vdd->mdnie.support_mdnie) {
 			vdd->mdnie.lcd_on_notifiy = true;
@@ -7996,6 +8012,11 @@ skip_bl_update:
 
 	mutex_unlock(&vdd->bl_lock);
 
+#ifdef CONFIG_HYBRID_DC_DIMMING
+	if (!ret && backlight_origin == BACKLIGHT_NORMAL)
+		ss_pwm_on_panel_wake(vdd);
+#endif
+
 	return ret;
 }
 
@@ -8203,6 +8224,8 @@ void ss_write_mtp(struct samsung_display_driver_data *vdd, int len, u8 *buf)
 
 #ifdef CONFIG_HYBRID_DC_DIMMING
 static DEFINE_SPINLOCK(ss_pwm_state_lock);
+static DEFINE_MUTEX(ss_pwm_flush_lock);
+static atomic_t ss_pwm_in_sync = ATOMIC_INIT(0);
 
 static u8 ss_pwm_bd_cfg[5] = { 0xE3, 0x21, 0x01, 0x03, 0x03 };
 static bool ss_pwm_bd_active;
@@ -8211,12 +8234,27 @@ static bool ss_pwm_aor_active;
 static bool ss_pwm_aor_auto_safe;
 static int ss_pwm_aor_lines;
 
+/* Last known DDIC 0xBD state for safe ordering & zero steady-state overhead. */
+static u8 ss_pwm_hw_bd0 = 0xE3;
+static u8 ss_pwm_hw_bd1 = 0x21;
+static bool ss_pwm_ever_patched;
+static bool ss_pwm_bd_raw_dirty;
+
 /* Dedicated static TX buffers used only inside ss_pwm_patch_cmd_set(). */
 static u8 ss_pwm_bd3_tx[3] = { 0xBD, 0xE3, 0x21 };
 static u8 ss_pwm_bd6_tx[6] = { 0xBD, 0xE3, 0x21, 0x01, 0x03, 0x03 };
 static u8 ss_pwm_aor_en_tx[2] = { 0x98, 0x01 };
 static u8 ss_pwm_aor_val_tx[4] = { 0x98, 0x01, 0xF8, 0x01 };
-static bool ss_pwm_bd_raw_dirty;
+
+/* Dedicated flush buffers used only under ss_pwm_flush_lock. */
+static u8 ss_pwm_flush_bd_buf[6] = { 0xBD, 0xE3, 0x21, 0x01, 0x03, 0x03 };
+static u8 ss_pwm_flush_commit_buf[2] = { 0xF7, 0x0F };
+
+static u8 ss_pwm_effective_bd0(u8 cfg_bd0, bool aor_active, int cur_rr)
+{
+	/* Never allow 0xE3 (Auto-LFD) with Manual AOR or 96Hz native AOR */
+	return (aor_active || cur_rr == 96) ? 0xE1 : cfg_bd0;
+}
 
 int ss_pwm_get_safe_min_aor_rr(u8 bd1, int cur_rr)
 {
@@ -8312,6 +8350,69 @@ static bool ss_pwm_can_trigger_bl(struct samsung_display_driver_data *vdd)
 	return true;
 }
 
+/* Never call while holding ss_pwm_state_lock, vdd_lock, or bl_lock. */
+static bool ss_pwm_flush_bd_now(struct samsung_display_driver_data *vdd,
+				u8 bd0, u8 bd1, u8 b2, u8 b3, u8 b4,
+				bool send_6_bytes)
+{
+	struct dsi_panel_cmd_set *tx_cmds;
+	unsigned long flags;
+	bool is_stock_6;
+
+	mutex_lock(&ss_pwm_flush_lock);
+
+	if (!ss_pwm_can_trigger_bl(vdd)) {
+		mutex_unlock(&ss_pwm_flush_lock);
+		return false;
+	}
+
+	tx_cmds = ss_get_cmds(vdd, TX_MTP_WRITE_SYSFS);
+	if (SS_IS_CMDS_NULL(tx_cmds) || !tx_cmds->cmds) {
+		mutex_unlock(&ss_pwm_flush_lock);
+		return false;
+	}
+
+	ss_pwm_flush_bd_buf[0] = 0xBD;
+	ss_pwm_flush_bd_buf[1] = bd0;
+	ss_pwm_flush_bd_buf[2] = bd1;
+	ss_pwm_flush_bd_buf[3] = b2;
+	ss_pwm_flush_bd_buf[4] = b3;
+	ss_pwm_flush_bd_buf[5] = b4;
+
+	ss_send_cmd(vdd, TX_LEVEL0_KEY_ENABLE);
+	ss_send_cmd(vdd, TX_LEVEL1_KEY_ENABLE);
+	ss_send_cmd(vdd, TX_LEVEL2_KEY_ENABLE);
+
+	tx_cmds->cmds[0].msg.tx_len = send_6_bytes ? 6 : 3;
+	tx_cmds->cmds[0].ss_txbuf = ss_pwm_flush_bd_buf;
+	tx_cmds->cmds[0].msg.tx_buf = ss_pwm_flush_bd_buf;
+	ss_send_cmd(vdd, TX_MTP_WRITE_SYSFS);
+
+	tx_cmds->cmds[0].msg.tx_len = sizeof(ss_pwm_flush_commit_buf);
+	tx_cmds->cmds[0].ss_txbuf = ss_pwm_flush_commit_buf;
+	tx_cmds->cmds[0].msg.tx_buf = ss_pwm_flush_commit_buf;
+	ss_send_cmd(vdd, TX_MTP_WRITE_SYSFS);
+
+	ss_send_cmd(vdd, TX_LEVEL2_KEY_DISABLE);
+	ss_send_cmd(vdd, TX_LEVEL1_KEY_DISABLE);
+	ss_send_cmd(vdd, TX_LEVEL0_KEY_DISABLE);
+
+	is_stock_6 = send_6_bytes && bd0 == 0xE3 && bd1 == 0x21 &&
+		     b2 == 0x01 && b3 == 0x03 && b4 == 0x03;
+
+	spin_lock_irqsave(&ss_pwm_state_lock, flags);
+	ss_pwm_hw_bd0 = bd0;
+	ss_pwm_hw_bd1 = bd1;
+	if (is_stock_6)
+		ss_pwm_bd_raw_dirty = false;
+	else if (send_6_bytes)
+		ss_pwm_bd_raw_dirty = true;
+	spin_unlock_irqrestore(&ss_pwm_state_lock, flags);
+
+	mutex_unlock(&ss_pwm_flush_lock);
+	return true;
+}
+
 void ss_pwm_patch_cmd_set(struct samsung_display_driver_data *vdd,
 			  struct ss_cmd_set *set)
 {
@@ -8320,12 +8421,22 @@ void ss_pwm_patch_cmd_set(struct samsung_display_driver_data *vdd,
 	struct ss_cmd_desc *prev;
 	unsigned long flags;
 	u8 bd_bytes[5];
+	u8 eff_bd0;
+	u8 hw_bd0;
+	u8 hw_bd1;
 	bool bd_active;
 	bool aor_active;
 	bool aor_auto_safe;
+	bool ever_patched;
+	bool raw_dirty;
 	bool want_high_pwm;
 	bool want_manual_aor;
 	bool has_extra_bd;
+	bool safe_manual_aor;
+	bool hw_bd_updated = false;
+	bool patched_this_call = false;
+	bool set_raw_dirty = false;
+	bool clear_raw_dirty = false;
 	int aor_lines;
 	int cur_rr;
 	int bl_level;
@@ -8342,10 +8453,14 @@ void ss_pwm_patch_cmd_set(struct samsung_display_driver_data *vdd,
 	aor_active = ss_pwm_aor_active;
 	aor_auto_safe = ss_pwm_aor_auto_safe;
 	aor_lines = ss_pwm_aor_lines;
+	ever_patched = ss_pwm_ever_patched;
+	raw_dirty = ss_pwm_bd_raw_dirty;
+	hw_bd0 = ss_pwm_hw_bd0;
+	hw_bd1 = ss_pwm_hw_bd1;
 	memcpy(bd_bytes, ss_pwm_bd_cfg, sizeof(bd_bytes));
 	spin_unlock_irqrestore(&ss_pwm_state_lock, flags);
 
-	if (!bd_active && !aor_active && !ss_pwm_bd_raw_dirty)
+	if (!bd_active && !aor_active && !raw_dirty && !ever_patched)
 		return;
 
 	st = &vdd->cmd_ref_state;
@@ -8359,6 +8474,8 @@ void ss_pwm_patch_cmd_set(struct samsung_display_driver_data *vdd,
 			!st->is_hbm &&
 			!st->hmt_on &&
 			!vdd->br_info.common_br.finger_mask_hbm_on;
+
+	eff_bd0 = ss_pwm_effective_bd0(bd_bytes[0], aor_active, cur_rr);
 
 	want_manual_aor = want_high_pwm &&
 			  aor_active &&
@@ -8380,7 +8497,7 @@ void ss_pwm_patch_cmd_set(struct samsung_display_driver_data *vdd,
 
 	for (i = 0; i < set->count; i++) {
 		cmd = &set->cmds[i];
-		if (cmd->skip_by_cond || !cmd->txbuf || !cmd->qc_cmd)
+		if (!cmd->txbuf || !cmd->qc_cmd)
 			continue;
 
 		prev = (i > 0) ? &set->cmds[i - 1] : NULL;
@@ -8390,25 +8507,37 @@ void ss_pwm_patch_cmd_set(struct samsung_display_driver_data *vdd,
 		    cmd->txbuf[0] == 0xBD &&
 		    (cmd->txbuf[1] == 0xE3 || cmd->txbuf[1] == 0xE1) &&
 		    !(prev && prev->txbuf && prev->txbuf[0] == 0xB0)) {
+			if (cmd->skip_by_cond) {
+				if (!want_high_pwm) {
+					cmd->qc_cmd->msg.tx_buf = cmd->txbuf;
+					cmd->qc_cmd->msg.tx_len = cmd->tx_len;
+				}
+				continue;
+			}
+
 			if (want_high_pwm) {
 				if (has_extra_bd) {
 					ss_pwm_bd6_tx[0] = 0xBD;
-					ss_pwm_bd6_tx[1] = bd_bytes[0];
+					ss_pwm_bd6_tx[1] = eff_bd0;
 					ss_pwm_bd6_tx[2] = bd_bytes[1];
 					ss_pwm_bd6_tx[3] = bd_bytes[2];
 					ss_pwm_bd6_tx[4] = bd_bytes[3];
 					ss_pwm_bd6_tx[5] = bd_bytes[4];
 					cmd->qc_cmd->msg.tx_buf = ss_pwm_bd6_tx;
 					cmd->qc_cmd->msg.tx_len = sizeof(ss_pwm_bd6_tx);
-					ss_pwm_bd_raw_dirty = true;
+					set_raw_dirty = true;
 				} else {
 					ss_pwm_bd3_tx[0] = 0xBD;
-					ss_pwm_bd3_tx[1] = bd_bytes[0];
+					ss_pwm_bd3_tx[1] = eff_bd0;
 					ss_pwm_bd3_tx[2] = bd_bytes[1];
 					cmd->qc_cmd->msg.tx_buf = ss_pwm_bd3_tx;
 					cmd->qc_cmd->msg.tx_len = sizeof(ss_pwm_bd3_tx);
 				}
-			} else if (ss_pwm_bd_raw_dirty) {
+				hw_bd0 = eff_bd0;
+				hw_bd1 = bd_bytes[1];
+				hw_bd_updated = true;
+				patched_this_call = true;
+			} else if (raw_dirty) {
 				ss_pwm_bd6_tx[0] = 0xBD;
 				ss_pwm_bd6_tx[1] = 0xE3;
 				ss_pwm_bd6_tx[2] = 0x21;
@@ -8417,10 +8546,17 @@ void ss_pwm_patch_cmd_set(struct samsung_display_driver_data *vdd,
 				ss_pwm_bd6_tx[5] = 0x03;
 				cmd->qc_cmd->msg.tx_buf = ss_pwm_bd6_tx;
 				cmd->qc_cmd->msg.tx_len = sizeof(ss_pwm_bd6_tx);
-				ss_pwm_bd_raw_dirty = false;
+				hw_bd0 = 0xE3;
+				hw_bd1 = 0x21;
+				hw_bd_updated = true;
+				clear_raw_dirty = true;
+				patched_this_call = true;
 			} else {
 				cmd->qc_cmd->msg.tx_buf = cmd->txbuf;
 				cmd->qc_cmd->msg.tx_len = cmd->tx_len;
+				hw_bd0 = cmd->txbuf[1];
+				hw_bd1 = cmd->txbuf[2];
+				hw_bd_updated = true;
 			}
 			continue;
 		}
@@ -8433,11 +8569,23 @@ void ss_pwm_patch_cmd_set(struct samsung_display_driver_data *vdd,
 		    prev->txbuf[1] == 0x01 &&
 		    prev->txbuf[2] == 0x9F &&
 		    prev->txbuf[3] == 0x98) {
-			if (want_manual_aor) {
+			safe_manual_aor = want_manual_aor &&
+					  hw_bd0 == 0xE1 &&
+					  hw_bd1 == bd_bytes[1];
+			if (cmd->skip_by_cond) {
+				if (!safe_manual_aor) {
+					cmd->qc_cmd->msg.tx_buf = cmd->txbuf;
+					cmd->qc_cmd->msg.tx_len = cmd->tx_len;
+				}
+				continue;
+			}
+
+			if (safe_manual_aor) {
 				ss_pwm_aor_en_tx[0] = 0x98;
 				ss_pwm_aor_en_tx[1] = 0x01;
 				cmd->qc_cmd->msg.tx_buf = ss_pwm_aor_en_tx;
 				cmd->qc_cmd->msg.tx_len = sizeof(ss_pwm_aor_en_tx);
+				patched_this_call = true;
 			} else {
 				cmd->qc_cmd->msg.tx_buf = cmd->txbuf;
 				cmd->qc_cmd->msg.tx_len = cmd->tx_len;
@@ -8453,19 +8601,125 @@ void ss_pwm_patch_cmd_set(struct samsung_display_driver_data *vdd,
 		    prev->txbuf[1] == 0x01 &&
 		    prev->txbuf[2] == 0xA0 &&
 		    prev->txbuf[3] == 0x98) {
-			if (want_manual_aor) {
+			safe_manual_aor = want_manual_aor &&
+					  hw_bd0 == 0xE1 &&
+					  hw_bd1 == bd_bytes[1];
+			if (cmd->skip_by_cond) {
+				if (!safe_manual_aor) {
+					cmd->qc_cmd->msg.tx_buf = cmd->txbuf;
+					cmd->qc_cmd->msg.tx_len = cmd->tx_len;
+				}
+				continue;
+			}
+
+			if (safe_manual_aor) {
 				ss_pwm_aor_val_tx[0] = 0x98;
 				ss_pwm_aor_val_tx[1] = (u8)((aor >> 8) & 0xFF);
 				ss_pwm_aor_val_tx[2] = (u8)(aor & 0xFF);
 				ss_pwm_aor_val_tx[3] = 0x01;
 				cmd->qc_cmd->msg.tx_buf = ss_pwm_aor_val_tx;
 				cmd->qc_cmd->msg.tx_len = sizeof(ss_pwm_aor_val_tx);
+				patched_this_call = true;
 			} else {
 				cmd->qc_cmd->msg.tx_buf = cmd->txbuf;
 				cmd->qc_cmd->msg.tx_len = cmd->tx_len;
 			}
 		}
 	}
+
+	if (hw_bd_updated || patched_this_call || set_raw_dirty || clear_raw_dirty) {
+		spin_lock_irqsave(&ss_pwm_state_lock, flags);
+		if (hw_bd_updated) {
+			ss_pwm_hw_bd0 = hw_bd0;
+			ss_pwm_hw_bd1 = hw_bd1;
+		}
+		if (patched_this_call)
+			ss_pwm_ever_patched = true;
+		if (set_raw_dirty)
+			ss_pwm_bd_raw_dirty = true;
+		else if (clear_raw_dirty)
+			ss_pwm_bd_raw_dirty = false;
+		spin_unlock_irqrestore(&ss_pwm_state_lock, flags);
+	}
+}
+
+static void ss_pwm_sync_hw_if_needed(struct samsung_display_driver_data *vdd)
+{
+	unsigned long flags;
+	u8 bd_bytes[5];
+	u8 hw_bd0;
+	u8 hw_bd1;
+	u8 tgt_bd0;
+	u8 tgt_bd1;
+	bool bd_active;
+	bool aor_active;
+	bool raw_dirty;
+	bool has_extra_bd;
+	bool want_high_pwm;
+	bool need_6;
+	int cur_rr;
+	bool is_hbm;
+
+	if (!ss_pwm_can_trigger_bl(vdd))
+		return;
+
+	spin_lock_irqsave(&ss_pwm_state_lock, flags);
+	bd_active = ss_pwm_bd_active;
+	aor_active = ss_pwm_aor_active;
+	raw_dirty = ss_pwm_bd_raw_dirty;
+	hw_bd0 = ss_pwm_hw_bd0;
+	hw_bd1 = ss_pwm_hw_bd1;
+	memcpy(bd_bytes, ss_pwm_bd_cfg, sizeof(bd_bytes));
+	spin_unlock_irqrestore(&ss_pwm_state_lock, flags);
+
+	cur_rr = vdd->vrr.cur_refresh_rate;
+	is_hbm = vdd->br_info.is_hbm;
+	has_extra_bd = (bd_bytes[2] != 0x01 ||
+			bd_bytes[3] != 0x03 ||
+			bd_bytes[4] != 0x03);
+	want_high_pwm = bd_active && cur_rr >= 96 && !is_hbm;
+	tgt_bd0 = want_high_pwm ?
+		  ss_pwm_effective_bd0(bd_bytes[0], aor_active, cur_rr) : 0xE3;
+	tgt_bd1 = want_high_pwm ? bd_bytes[1] : 0x21;
+	need_6 = want_high_pwm ? has_extra_bd : raw_dirty;
+
+	if (hw_bd0 == tgt_bd0 && hw_bd1 == tgt_bd1 &&
+	    !(want_high_pwm && has_extra_bd && !raw_dirty) &&
+	    !(!want_high_pwm && raw_dirty))
+		return;
+
+	if (atomic_cmpxchg(&ss_pwm_in_sync, 0, 1) != 0)
+		return;
+
+	if (want_high_pwm) {
+		if (ss_pwm_flush_bd_now(vdd, tgt_bd0, tgt_bd1,
+					bd_bytes[2], bd_bytes[3], bd_bytes[4],
+					need_6) &&
+		    aor_active &&
+		    vdd->br_info.common_br.bl_level >= EXPO_DEFAULT_THRESHOLD)
+			ss_brightness_dcs(vdd, USE_CURRENT_BL_LEVEL,
+					  BACKLIGHT_NORMAL);
+	} else {
+		ss_pwm_flush_bd_now(vdd, 0xE3, 0x21, 0x01, 0x03, 0x03, need_6);
+	}
+
+	atomic_set(&ss_pwm_in_sync, 0);
+}
+
+void ss_pwm_on_panel_wake(struct samsung_display_driver_data *vdd)
+{
+	ss_pwm_sync_hw_if_needed(vdd);
+}
+
+void ss_pwm_on_panel_off(void)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&ss_pwm_state_lock, flags);
+	ss_pwm_hw_bd0 = 0xE3;
+	ss_pwm_hw_bd1 = 0x21;
+	ss_pwm_bd_raw_dirty = false;
+	spin_unlock_irqrestore(&ss_pwm_state_lock, flags);
 }
 
 void ss_pwm_reset_override(struct samsung_display_driver_data *vdd)
@@ -8485,15 +8739,25 @@ void ss_pwm_reset_override(struct samsung_display_driver_data *vdd)
 	ss_pwm_aor_lines = 0;
 	spin_unlock_irqrestore(&ss_pwm_state_lock, flags);
 
-	if (ss_pwm_can_trigger_bl(vdd))
+	if (ss_pwm_can_trigger_bl(vdd)) {
 		ss_brightness_dcs(vdd, USE_CURRENT_BL_LEVEL, BACKLIGHT_NORMAL);
+		ss_pwm_flush_bd_now(vdd, 0xE3, 0x21, 0x01, 0x03, 0x03, true);
+	}
 }
 
 int ss_pwm_set_bd_cmd(struct samsung_display_driver_data *vdd,
 		      const u8 bytes[5], bool active)
 {
 	unsigned long flags;
+	u8 hw_bd0;
+	u8 hw_bd1;
+	u8 eff_bd0;
+	bool aor_active;
+	bool raw_dirty;
+	bool has_extra_bd;
 	int safe_min;
+	int cur_rr;
+	bool is_hbm;
 
 	if (!active) {
 		ss_pwm_reset_override(vdd);
@@ -8522,22 +8786,42 @@ int ss_pwm_set_bd_cmd(struct samsung_display_driver_data *vdd,
 		if (ss_pwm_aor_lines < safe_min)
 			ss_pwm_aor_lines = safe_min;
 	}
+	aor_active = ss_pwm_aor_active;
+	hw_bd0 = ss_pwm_hw_bd0;
+	hw_bd1 = ss_pwm_hw_bd1;
+	raw_dirty = ss_pwm_bd_raw_dirty;
 	spin_unlock_irqrestore(&ss_pwm_state_lock, flags);
 
 	LCD_INFO(vdd, "pwm_bd_cmd: active BD %02x %02x %02x %02x %02x (~%dHz)\n",
 		 bytes[0], bytes[1], bytes[2], bytes[3], bytes[4],
 		 ss_pwm_bd1_to_hz(bytes[1]));
 
-	if (ss_pwm_can_trigger_bl(vdd))
-		ss_brightness_dcs(vdd, USE_CURRENT_BL_LEVEL, BACKLIGHT_NORMAL);
+	if (ss_pwm_can_trigger_bl(vdd)) {
+		cur_rr = vdd->vrr.cur_refresh_rate;
+		is_hbm = vdd->br_info.is_hbm;
+		if (cur_rr >= 96 && !is_hbm) {
+			eff_bd0 = ss_pwm_effective_bd0(bytes[0], aor_active, cur_rr);
+			has_extra_bd = (bytes[2] != 0x01 ||
+					bytes[3] != 0x03 ||
+					bytes[4] != 0x03);
+			if (aor_active && (hw_bd0 != eff_bd0 || hw_bd1 != bytes[1]))
+				ss_brightness_dcs(vdd, USE_CURRENT_BL_LEVEL,
+						  BACKLIGHT_NORMAL);
+			ss_pwm_flush_bd_now(vdd, eff_bd0, bytes[1],
+					    bytes[2], bytes[3], bytes[4],
+					    has_extra_bd || raw_dirty);
+			ss_brightness_dcs(vdd, USE_CURRENT_BL_LEVEL,
+					  BACKLIGHT_NORMAL);
+		}
+	}
 
 	return 0;
 }
 
 int ss_pwm_set_freq_mode(struct samsung_display_driver_data *vdd, int hz)
 {
-	/* Use Samsung native 0xE3 (Auto-LFD) for smooth scrolling */
-	u8 bytes[5] = { 0xE3, 0x21, 0x01, 0x03, 0x03 };
+	/* Use 0xE1 (Auto-LFD OFF) for high PWM modes to prevent LFD/AOR flashes */
+	u8 bytes[5] = { 0xE1, 0x21, 0x01, 0x03, 0x03 };
 
 	switch (hz) {
 	case 0:
@@ -8594,9 +8878,11 @@ int ss_pwm_set_aor_override(struct samsung_display_driver_data *vdd,
 		ss_pwm_aor_lines = 0;
 		spin_unlock_irqrestore(&ss_pwm_state_lock, flags);
 
-		if (ss_pwm_can_trigger_bl(vdd))
+		if (ss_pwm_can_trigger_bl(vdd)) {
 			ss_brightness_dcs(vdd, USE_CURRENT_BL_LEVEL,
 					  BACKLIGHT_NORMAL);
+			ss_pwm_sync_hw_if_needed(vdd);
+		}
 		return 0;
 	}
 
@@ -8623,8 +8909,10 @@ int ss_pwm_set_aor_override(struct samsung_display_driver_data *vdd,
 	LCD_INFO(vdd, "pwm_aor: active=%d (auto_safe=%d, rr=%d, safe_min=%d, stock=%d)\n",
 		 clamped, auto_safe ? 1 : 0, cur_rr, min_aor, max_aor);
 
-	if (ss_pwm_can_trigger_bl(vdd))
+	if (ss_pwm_can_trigger_bl(vdd)) {
+		ss_pwm_sync_hw_if_needed(vdd);
 		ss_brightness_dcs(vdd, USE_CURRENT_BL_LEVEL, BACKLIGHT_NORMAL);
+	}
 
 	return 0;
 }

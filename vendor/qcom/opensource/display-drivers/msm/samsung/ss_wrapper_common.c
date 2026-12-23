@@ -1422,7 +1422,8 @@ int __mockable ss_wrapper_dsi_panel_tx_cmd_set(struct dsi_panel *panel, int type
 
 		ss_op_process(vdd, ss_set);
 #ifdef CONFIG_HYBRID_DC_DIMMING
-		ss_pwm_patch_cmd_set(vdd, ss_set);
+		if (type == TX_SS_BRIGHT_CTRL || type == TX_TIMING_SWITCH)
+			ss_pwm_patch_cmd_set(vdd, ss_set);
 #endif
 	}
 
