@@ -21,7 +21,7 @@
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body {
     margin: 0;
-    padding: 14px 14px 32px;
+    padding: 14px 14px 36px;
     background: var(--bg);
     color: var(--text);
     font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -97,7 +97,7 @@
     gap: 12px;
   }
   .row + .row { margin-top: 12px; }
-  .desc { font-size: 0.75rem; color: var(--muted); margin-top: 2px; }
+  .desc { font-size: 0.75rem; color: var(--muted); margin-top: 3px; }
   .switch {
     position: relative;
     width: 48px;
@@ -133,12 +133,18 @@
     grid-template-columns: repeat(4, 1fr);
     gap: 8px;
   }
+  .presets-exp {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin-top: 8px;
+  }
   .preset {
     background: var(--btn);
     border: 1px solid var(--card-border);
     color: var(--text);
     border-radius: 10px;
-    padding: 9px 4px;
+    padding: 10px 4px;
     text-align: center;
     cursor: pointer;
     transition: border-color .15s, background .15s;
@@ -147,9 +153,27 @@
     background: var(--accent-dim);
     border-color: var(--accent);
   }
+  .preset.exp.active {
+    background: rgba(245,158,11,0.14);
+    border-color: var(--warn);
+  }
   .preset .main { font-size: 0.88rem; font-weight: 700; direction: ltr; }
   .preset .subhz { font-size: 0.68rem; color: var(--muted); margin-top: 2px; direction: ltr; }
   .preset.active .subhz { color: var(--accent); }
+  .preset.exp.active .subhz { color: var(--warn); }
+  details {
+    margin-top: 10px;
+    border: 1px solid #2a2f3d;
+    border-radius: 10px;
+    padding: 8px 10px;
+    background: #0c0e13;
+  }
+  summary {
+    cursor: pointer;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--warn);
+  }
   .seg {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
@@ -172,26 +196,47 @@
   }
   .actions {
     display: grid;
-    grid-template-columns: 1.5fr 1fr;
+    grid-template-columns: 1fr 1fr;
     gap: 8px;
     margin-top: 12px;
   }
-  .btn-primary, .btn-sec, .btn-danger {
+  .btn-primary, .btn-test, .btn-sec, .btn-danger, .btn-ok {
     border: 1px solid transparent;
     border-radius: 12px;
     padding: 12px 10px;
-    font-size: 0.88rem;
+    font-size: 0.86rem;
     font-weight: 700;
     cursor: pointer;
   }
   .btn-primary { background: var(--accent); color: #04121b; }
-  .btn-sec { background: var(--btn); border-color: var(--card-border); color: var(--text); }
+  .btn-test { background: rgba(245,158,11,0.16); border-color: rgba(245,158,11,0.45); color: #fcd34d; }
+  .btn-ok { background: var(--ok); color: #031509; }
+  .btn-sec { background: var(--btn); border-color: var(--card-border); color: var(--text); width: 100%; margin-top: 8px; }
   .btn-danger {
     width: 100%;
     margin-top: 8px;
     background: rgba(239,68,68,0.12);
     border-color: rgba(239,68,68,0.35);
     color: #fca5a5;
+  }
+  .test-banner {
+    margin-top: 12px;
+    padding: 12px;
+    border-radius: 12px;
+    border: 1px solid rgba(245,158,11,0.5);
+    background: rgba(245,158,11,0.12);
+  }
+  .test-banner .tb-msg {
+    font-size: 0.84rem;
+    font-weight: 700;
+    color: #fde68a;
+    text-align: center;
+  }
+  .test-banner .tb-btns {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-top: 10px;
   }
   .mono {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -224,7 +269,7 @@
   <header>
     <div>
       <h1 id="t-title">تحكم PWM و Hybrid DC</h1>
-      <div class="sub" id="t-sub">Galaxy S23 Ultra (S6E3HAE) · صفر mounts وآمن مع SUSFS</div>
+      <div class="sub" id="t-sub">Galaxy S23 Ultra (S6E3HAE) · v1.1.0 · صفر mounts وآمن مع SUSFS</div>
     </div>
     <button class="lang-btn" id="langToggle" type="button">EN</button>
   </header>
@@ -277,11 +322,16 @@
 
   <section class="card">
     <div class="card-title">
-      <span id="t-pwm-title">تردد الهاردوير (0xBD PWM)</span>
+      <span id="t-pwm-title">الأوضاع النظيفة (بلا خط VSYNC)</span>
       <span class="pill" id="modeBadge">240Hz</span>
     </div>
-    <div class="presets" id="presetGrid"></div>
-    <div class="desc" style="margin-top:10px;" id="t-pwm-note">عند استخدام 96Hz يُضرب التردد الفعلي تلقائياً في 0.8 (توفير بطارية كامل بلا مشاكل).</div>
+    <div class="presets" id="cleanGrid"></div>
+    <div class="desc" style="margin-top:10px;" id="t-pwm-note">960Hz هو الخيار الذهبي: 4× أسرع وأنحف من المصنع. على 96Hz يُضرب التردد الفعلي تلقائياً في 0.8 (توفير بطارية كامل).</div>
+    <details id="expDetails">
+      <summary id="t-exp-sum">أوضاع تجريبية (خط VSYNC متحرك)</summary>
+      <div class="desc" id="t-exp-desc">هذه القيم ليست مضاعفاً صحيحاً لإطار الشاشة وقد يظهر خط أفقي متحرك في الكاميرا أو الشاشة. يُنصح باستخدام "اختبار آمن 6 ثوانٍ" قبل الحفظ.</div>
+      <div class="presets-exp" id="expGrid"></div>
+    </details>
   </section>
 
   <section class="card">
@@ -316,9 +366,17 @@
       </label>
     </div>
     <div class="actions">
-      <button type="button" class="btn-primary" id="applyBtn">تطبيق الآن</button>
-      <button type="button" class="btn-sec" id="refreshBtn">تحديث القراءة</button>
+      <button type="button" class="btn-test" id="testBtn">اختبار آمن (6 ث)</button>
+      <button type="button" class="btn-primary" id="applyBtn">تطبيق وحفظ</button>
     </div>
+    <div id="testBanner" class="test-banner hidden">
+      <div class="tb-msg" id="testCountdown"></div>
+      <div class="tb-btns">
+        <button type="button" class="btn-ok" id="confirmBtn">تثبيت وحفظ</button>
+        <button type="button" class="btn-danger" style="margin-top:0;" id="revertBtn">تراجع الآن</button>
+      </div>
+    </div>
+    <button type="button" class="btn-sec" id="refreshBtn">تحديث القراءة</button>
     <button type="button" class="btn-danger" id="resetBtn">استعادة المصنع بالكامل</button>
     <div class="toast" id="toast"></div>
   </section>
@@ -335,7 +393,9 @@
 (function () {
   "use strict";
   var CTL = "/data/adb/modules/s23u_pwm_control/pwm_ctl.sh";
-  var MODES = [240, 480, 720, 850, 960, 1040, 1200];
+  var CLEAN_MODES = [240, 480, 720, 960];
+  var EXP_MODES = [850, 1040, 1200];
+  var ALL_MODES = CLEAN_MODES.concat(EXP_MODES);
   var SAFE_120 = { 240: 504, 480: 256, 720: 176, 850: 148, 960: 132, 1040: 124, 1200: 112 };
   var SAFE_96  = { 240: 504, 480: 320, 720: 220, 850: 185, 960: 165, 1040: 155, 1200: 140 };
 
@@ -343,7 +403,7 @@
     ar: {
       dir: "rtl", lang: "ar", toggle: "EN",
       title: "تحكم PWM و Hybrid DC",
-      sub: "Galaxy S23 Ultra (S6E3HAE) · صفر mounts وآمن مع SUSFS",
+      sub: "Galaxy S23 Ultra (S6E3HAE) · v1.1.0 · صفر mounts وآمن مع SUSFS",
       live: "الحالة الحية",
       vrr: "تردد الشاشة",
       eff: "الـ PWM الفعلي",
@@ -353,8 +413,10 @@
       dcDesc: "يثبت سطوع الهاردوير فوق الحد الآمن ويعتم برمجياً بلا تشويه",
       threshLbl: "حد التثبيت (Threshold)",
       threshDesc: "القيمة الافتراضية لـ S23 Ultra هي 73 (~99 شمعة)",
-      pwmTitle: "تردد الهاردوير (0xBD PWM)",
-      pwmNote: "عند استخدام 96Hz يُضرب التردد الفعلي تلقائياً في 0.8 (توفير بطارية كامل بلا مشاكل).",
+      pwmTitle: "الأوضاع النظيفة (بلا خط VSYNC)",
+      pwmNote: "960Hz هو الخيار الذهبي: 4× أسرع وأنحف من المصنع. على 96Hz يُضرب التردد الفعلي تلقائياً في 0.8 (توفير بطارية كامل).",
+      expSum: "أوضاع تجريبية (خط VSYNC متحرك)",
+      expDesc: "هذه القيم ليست مضاعفاً صحيحاً لإطار الشاشة وقد يظهر خط أفقي متحرك. استخدم «اختبار آمن (6 ث)» قبل الحفظ.",
       aorTitle: "تنحيف النبضة (Manual AOR)",
       aorOff: "إيقاف",
       aorSafe: "آمن تلقائي",
@@ -362,28 +424,35 @@
       aorLines: "عدد الأسطر (lines)",
       bootLbl: "تطبيق تلقائي عند الإقلاع",
       bootDesc: "ينفذ مرة واحدة بعد فتح الشاشة ثم يخرج (صفر خدمات في الخلفية)",
-      apply: "تطبيق الآن",
+      testBtn: "اختبار آمن (6 ث)",
+      apply: "تطبيق وحفظ",
+      confirmBtn: "تثبيت وحفظ",
+      revertBtn: "تراجع الآن",
       refresh: "تحديث القراءة",
       reset: "استعادة المصنع بالكامل",
       mtpTitle: "قراءة السجلات الحية (read_mtp)",
       kernelOk: "Kernel V2 جاهز",
       kernelNo: "يلزم Kernel V2",
       stock: "أصلي",
-      hintOff: "استخدام جدول AOR الافتراضي من سامسونج (قد يصبح السطوع أغمق على الترددات العالية).",
+      hintOff: "بدون Manual AOR تظل كل نبضة عريضة (~0.67ms) فتظلم الشاشة على الترددات العالية.",
       hintSafe: function (vrr, lines) {
-        return "تعديل تلقائي آمن لـ " + vrr + "Hz: الحد الأدنى المحسوب = " + lines + " سطر (إضاءة <= 84%).";
+        return "يقسم عرض النبضة تلقائياً لـ " + vrr + "Hz (" + lines + " سطر): إضاءة كاملة ونبضة أنحف 4× ضمن حدود المصنع (ON <= 84%).";
       },
       hintCustom: function (min) {
         return "النطاق اليدوي: " + min + " إلى 504 سطر (الكرنيل يمنع النزول عن الحد الآمن).";
       },
+      testMsg: function (s) {
+        return "جاري الاختبار الآمن — سترجع الشاشة تلقائياً خلال " + s + " ثوانٍ";
+      },
       noBridge: "افتح هذه الصفحة من داخل KernelSU Next / APatch لتنفيذ أوامر الروت.",
-      applied: "تم التطبيق بنجاح",
+      applied: "تم التطبيق والحفظ بنجاح",
+      reverted: "تم التراجع للوضع السابق",
       resetDone: "تمت استعادة المصنع بالكامل"
     },
     en: {
       dir: "ltr", lang: "en", toggle: "عربي",
       title: "PWM & Hybrid DC Control",
-      sub: "Galaxy S23 Ultra (S6E3HAE) · Zero-mount & SUSFS safe",
+      sub: "Galaxy S23 Ultra (S6E3HAE) · v1.1.0 · Zero-mount & SUSFS safe",
       live: "Live Status",
       vrr: "Refresh Rate",
       eff: "Effective PWM",
@@ -393,8 +462,10 @@
       dcDesc: "Clamps hardware brightness above PWM knee and dims smoothly via SDE",
       threshLbl: "Clamp Threshold",
       threshDesc: "Default S23 Ultra knee is 73 (~99 nits)",
-      pwmTitle: "Hardware PWM (0xBD)",
-      pwmNote: "At 96Hz, effective PWM scales by 0.8x automatically (safe battery-saving mode).",
+      pwmTitle: "Clean Harmonics (Seam-Free)",
+      pwmNote: "960Hz is the sweet spot: 4× faster and 4× thinner pulses than stock. At 96Hz, effective PWM scales by 0.8× automatically.",
+      expSum: "Experimental (rolling VSYNC beat line)",
+      expDesc: "Non-integer frame harmonics may show a moving horizontal beat line. Try Safe 6s Test first.",
       aorTitle: "Pulse Width (Manual AOR)",
       aorOff: "Off",
       aorSafe: "Safe Auto",
@@ -402,22 +473,29 @@
       aorLines: "AOR Lines",
       bootLbl: "Apply on Boot",
       bootDesc: "Runs once after display wakes then exits (zero background daemons)",
-      apply: "Apply Now",
+      testBtn: "Safe 6s Test",
+      apply: "Apply & Save",
+      confirmBtn: "Keep & Save",
+      revertBtn: "Revert Now",
       refresh: "Refresh MTP",
       reset: "Reset to Stock",
       mtpTitle: "Live DDIC Registers (read_mtp)",
       kernelOk: "Kernel V2 Ready",
       kernelNo: "Kernel V2 Missing",
       stock: "Stock",
-      hintOff: "Uses Samsung factory AOR table (higher PWM modes appear dimmer).",
+      hintOff: "Without Manual AOR, pulses stay factory-wide (~0.67ms) so high PWM modes look dimmer.",
       hintSafe: function (vrr, lines) {
-        return "Auto-scaled for " + vrr + "Hz: safe floor = " + lines + " lines (ON-time <= 84%).";
+        return "Auto-scaled for " + vrr + "Hz (" + lines + " lines): full brightness with 4× thinner pulses (ON <= 84%).";
       },
       hintCustom: function (min) {
         return "Manual range: " + min + " to 504 lines (kernel clamps unsafe low values).";
       },
+      testMsg: function (s) {
+        return "Safe Test active — auto-reverting in " + s + "s";
+      },
       noBridge: "Open this page inside KernelSU Next / APatch to run root commands.",
-      applied: "Applied successfully",
+      applied: "Applied & saved",
+      reverted: "Reverted to previous state",
       resetDone: "Restored to stock defaults"
     }
   };
@@ -427,7 +505,9 @@
     vrr: 120,
     mode: 240,
     aorMode: "off",
-    aorCustom: 132
+    aorCustom: 132,
+    countdownTimer: null,
+    countdownLeft: 0
   };
 
   function $(id) { return document.getElementById(id); }
@@ -467,28 +547,29 @@
     return (vrr === 96 || vrr === 48) ? (SAFE_96[mode] || 504) : (SAFE_120[mode] || 504);
   }
 
-  function renderPresets() {
-    var grid = $("presetGrid");
+  function selectMode(m) {
+    state.mode = m;
+    if (m === 240) state.aorMode = "off";
+    var minA = safeLines(m, state.vrr);
+    if (state.aorCustom < minA) state.aorCustom = minA;
+    $("aorRange").min = String(minA);
+    $("aorRange").value = String(state.aorCustom);
+    $("aorCustomVal").textContent = String(state.aorCustom);
+    renderDynamic();
+  }
+
+  function buildPresetRow(el, list, isExp) {
     var t = I18N[state.lang];
-    grid.innerHTML = "";
-    MODES.forEach(function (m) {
+    el.innerHTML = "";
+    list.forEach(function (m) {
       var btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "preset" + (state.mode === m ? " active" : "");
+      btn.className = "preset" + (isExp ? " exp" : "") + (state.mode === m ? " active" : "");
       var eff = effHz(m, state.vrr);
-      var main = m === 240 ? t.stock : (m + "Hz");
+      var main = m === 240 ? t.stock : (m === 960 ? "960Hz ★" : (m + "Hz"));
       btn.innerHTML = '<div class="main">' + main + '</div><div class="subhz">~' + eff + 'Hz</div>';
-      btn.addEventListener("click", function () {
-        state.mode = m;
-        if (m === 240) state.aorMode = "off";
-        var minA = safeLines(m, state.vrr);
-        if (state.aorCustom < minA) state.aorCustom = minA;
-        $("aorRange").min = String(minA);
-        $("aorRange").value = String(state.aorCustom);
-        $("aorCustomVal").textContent = String(state.aorCustom);
-        renderDynamic();
-      });
-      grid.appendChild(btn);
+      btn.addEventListener("click", function () { selectMode(m); });
+      el.appendChild(btn);
     });
   }
 
@@ -521,7 +602,42 @@
       $("aorCustomWrap").className = "";
     }
 
-    renderPresets();
+    if (EXP_MODES.indexOf(state.mode) >= 0) {
+      $("expDetails").open = true;
+    }
+
+    buildPresetRow($("cleanGrid"), CLEAN_MODES, false);
+    buildPresetRow($("expGrid"), EXP_MODES, true);
+
+    if (state.countdownLeft > 0) {
+      $("testCountdown").textContent = t.testMsg(state.countdownLeft);
+    }
+  }
+
+  function stopCountdown() {
+    if (state.countdownTimer) {
+      clearInterval(state.countdownTimer);
+      state.countdownTimer = null;
+    }
+    state.countdownLeft = 0;
+    $("testBanner").className = "test-banner hidden";
+  }
+
+  function startCountdown() {
+    stopCountdown();
+    state.countdownLeft = 6;
+    $("testBanner").className = "test-banner";
+    $("testCountdown").textContent = I18N[state.lang].testMsg(state.countdownLeft);
+    state.countdownTimer = setInterval(function () {
+      state.countdownLeft -= 1;
+      if (state.countdownLeft <= 0) {
+        stopCountdown();
+        showToast(I18N[state.lang].reverted, false);
+        setTimeout(refreshStatus, 450);
+      } else {
+        $("testCountdown").textContent = I18N[state.lang].testMsg(state.countdownLeft);
+      }
+    }, 1000);
   }
 
   function applyLang() {
@@ -542,6 +658,8 @@
     $("t-thresh-desc").textContent = t.threshDesc;
     $("t-pwm-title").textContent = t.pwmTitle;
     $("t-pwm-note").textContent = t.pwmNote;
+    $("t-exp-sum").textContent = t.expSum;
+    $("t-exp-desc").textContent = t.expDesc;
     $("t-aor-title").textContent = t.aorTitle;
     $("t-aor-off").textContent = t.aorOff;
     $("t-aor-safe").textContent = t.aorSafe;
@@ -549,7 +667,10 @@
     $("t-aor-lines").textContent = t.aorLines;
     $("t-boot-lbl").textContent = t.bootLbl;
     $("t-boot-desc").textContent = t.bootDesc;
+    $("testBtn").textContent = t.testBtn;
     $("applyBtn").textContent = t.apply;
+    $("confirmBtn").textContent = t.confirmBtn;
+    $("revertBtn").textContent = t.revertBtn;
     $("refreshBtn").textContent = t.refresh;
     $("resetBtn").textContent = t.reset;
     $("t-mtp-title").textContent = t.mtpTitle;
@@ -583,7 +704,7 @@
       $("bootToggle").checked = kv.CFG_APPLY_ON_BOOT === "1";
 
       var m = parseInt(kv.CFG_PWM_MODE || "240", 10);
-      if (MODES.indexOf(m) >= 0) state.mode = m;
+      if (ALL_MODES.indexOf(m) >= 0) state.mode = m;
       var am = kv.CFG_AOR_MODE || "off";
       if (am === "off" || am === "safe" || am === "custom") state.aorMode = am;
       var ac = parseInt(kv.CFG_AOR_CUSTOM || "0", 10);
@@ -609,6 +730,14 @@
     });
   }
 
+  function currentArgs() {
+    return {
+      dc: $("dcToggle").checked ? 1 : 0,
+      th: parseInt($("threshRange").value, 10) || 73,
+      boot: $("bootToggle").checked ? 1 : 0
+    };
+  }
+
   $("langToggle").addEventListener("click", function () {
     state.lang = state.lang === "ar" ? "en" : "ar";
     applyLang();
@@ -630,12 +759,49 @@
     });
   });
 
+  $("testBtn").addEventListener("click", function () {
+    var a = currentArgs();
+    var cmd = "sh " + CTL + " test " + a.dc + " " + a.th + " " + state.mode + " " +
+      state.aorMode + " " + state.aorCustom;
+    ksuExec(cmd).then(function (r) {
+      if (r.errno !== 0) throw new Error(r.stderr || r.stdout || "rc=" + r.errno);
+      startCountdown();
+      showToast(r.stdout.trim(), false);
+    }).catch(function (err) {
+      showToast(String(err.message || err), true);
+    });
+  });
+
+  $("confirmBtn").addEventListener("click", function () {
+    var a = currentArgs();
+    stopCountdown();
+    var cmd = "sh " + CTL + " confirm " + a.dc + " " + a.th + " " + state.mode + " " +
+      state.aorMode + " " + state.aorCustom + " " + a.boot;
+    ksuExec(cmd).then(function (r) {
+      if (r.errno !== 0) throw new Error(r.stderr || r.stdout || "rc=" + r.errno);
+      showToast(I18N[state.lang].applied, false);
+      setTimeout(refreshStatus, 250);
+    }).catch(function (err) {
+      showToast(String(err.message || err), true);
+    });
+  });
+
+  $("revertBtn").addEventListener("click", function () {
+    stopCountdown();
+    ksuExec("sh " + CTL + " revert").then(function (r) {
+      if (r.errno !== 0) throw new Error(r.stderr || r.stdout || "rc=" + r.errno);
+      showToast(I18N[state.lang].reverted, false);
+      setTimeout(refreshStatus, 250);
+    }).catch(function (err) {
+      showToast(String(err.message || err), true);
+    });
+  });
+
   $("applyBtn").addEventListener("click", function () {
-    var dc = $("dcToggle").checked ? 1 : 0;
-    var th = parseInt($("threshRange").value, 10) || 73;
-    var boot = $("bootToggle").checked ? 1 : 0;
-    var cmd = "sh " + CTL + " apply " + dc + " " + th + " " + state.mode + " " +
-      state.aorMode + " " + state.aorCustom + " " + boot;
+    var a = currentArgs();
+    stopCountdown();
+    var cmd = "sh " + CTL + " apply " + a.dc + " " + a.th + " " + state.mode + " " +
+      state.aorMode + " " + state.aorCustom + " " + a.boot;
     ksuExec(cmd).then(function (r) {
       if (r.errno !== 0) throw new Error(r.stderr || r.stdout || "rc=" + r.errno);
       showToast(I18N[state.lang].applied + " — " + r.stdout.trim(), false);
@@ -648,6 +814,7 @@
   $("refreshBtn").addEventListener("click", refreshStatus);
 
   $("resetBtn").addEventListener("click", function () {
+    stopCountdown();
     ksuExec("sh " + CTL + " reset").then(function (r) {
       if (r.errno !== 0) throw new Error(r.stderr || r.stdout || "rc=" + r.errno);
       showToast(I18N[state.lang].resetDone, false);

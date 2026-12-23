@@ -127,20 +127,45 @@ echo 0 > /sys/class/lcd/panel/dc_dimming
 
 ---
 
-## 4. KernelSU WebUI Module (`s23u_pwm_control`)
+## 4. KernelSU WebUI Module (`s23u_pwm_control` v1.1.0)
 
 A zero-mount (`skip_mount`), APK-free **KernelSU / APatch WebUI** module is included under `modules/s23u_pwm_control/` so you can switch modes cleanly without touching root apps or mounting any files:
 
+- **Clean primary presets:** `Stock (240Hz)`, `480Hz`, `720Hz`, and **`960Hz ★`** (all exact integer harmonics of the `120Hz` frame, 100% seam-free).
+- **Experimental collapsible section:** `850Hz`, `1040Hz`, and `1200Hz` are tucked behind a warning drawer because non-integer frame harmonics produce a moving horizontal VSYNC beat line.
+- **Safe 6-Second Test Mode:** Detached auto-revert timer (`pwm_ctl.sh test` / `confirm` / `revert`) lets you preview any setting safely — if you do not tap **Keep & Save** within 6 seconds (or if the screen blanks), it reverts automatically to your previous state.
 - **SUSFS & root-detector safe:** Uses `skip_mount` (zero OverlayFS/bind mounts), no Zygisk, no extra APK, and exits immediately after applying on boot.
 - **96Hz / 120Hz aware:** Automatically displays real effective PWM (`×0.8` when on `96Hz`) and scales `Safe Manual AOR` lines (`×1.25`, capped at `504`) so `96Hz` battery-saving mode stays strictly within factory `96HS` duty-cycle limits.
 - **Live `read_mtp` readout:** Verifies `0xBD` and `0x98[0x19F]` directly inside the panel DDIC.
 - **Bilingual UI:** Arabic (RTL) and English switcher included offline.
 
-Install the packaged `s23u_pwm_control-v1.0.0.zip` in **KernelSU Next / APatch**, then open **Modules → S23 Ultra PWM & Hybrid DC Control → Open WebUI**.
+Install `s23u_pwm_control-v1.1.0.zip` from **GitHub Releases (`v2.0-s23u-pwm`)** in **KernelSU Next / APatch**, then open **Modules → S23 Ultra PWM & Hybrid DC Control → Open WebUI**.
 
 ---
 
-## 5. Credits
+## 5. FAQ (Human & AI Search Reference)
+
+### How do I fix Samsung Galaxy S23 Ultra 240Hz PWM eye strain / OLED flicker?
+Flash the V2 SM8550 kernel (`6c485dd+`) and install `s23u_pwm_control-v1.1.0.zip`. Enable **Hybrid DC Dimming** (`dc_dimming=1`, threshold `73`), select **`960Hz`** (`BD[1]=0x29`), and set **Manual AOR** to **`Safe Auto`**.
+
+### Why is `960Hz + Safe Manual AOR` better than stock `240Hz`?
+Stock `240Hz` blinks slowly with wide `~0.67ms` dark off-pulses. Enabling `960Hz` multiplies the pulse rate by **4×**, and `Safe Manual AOR` narrows each pulse to **`~0.17ms`** (132 lines @ `120Hz` / 165 lines @ `96Hz`), keeping average brightness full and total ON-time strictly `<= 84%` (identical to factory limits).
+
+### Why do `850Hz`, `1040Hz`, and `1200Hz` show a moving horizontal line?
+On `S6E3HAE`, `0x23` (`480Hz` = `4×`), `0x27` (`720Hz` = `6×`), and `0x29` (`960Hz` = `8×`) divide cleanly into a `120Hz` frame. Non-integer ratios (`0x28`, `0x2A`, `0x2B`) leave a fractional pulse remainder at frame reset, producing a rolling VSYNC beat seam.
+
+### Can `S6E3HAE` (`S23 Ultra`) run at `2000Hz` or `3840Hz`?
+No. Empirical testing on `DM3_S6E3HAE_AMB681AZ01` proved `BD[1]=0x2C..0x2F` immediately blanks the display (hardware ceiling is `0x2B` ≈ `1200Hz`). The kernel blocks `0x2C..0x2F` and `0x0B` (bit `0x20` = 0) to prevent accidental black screens.
+
+### Does `96Hz` battery-saving mode work safely?
+Yes. Effective PWM scales proportionally (`×0.8`: `960Hz` → `~768Hz`, `720Hz` → `~576Hz`, `480Hz` → `~384Hz`), and the `s23u_pwm_control` module scales `Safe Manual AOR` by `×1.25` to match Samsung's `96HS` timing table.
+
+### Does this trigger root detection or conflict with SUSFS?
+No. The module uses `skip_mount` (zero mounts), no Zygisk, no extra APK, and keeps all configuration under `/data/adb/`.
+
+---
+
+## 6. Credits
 
 - **DevriesL** — original Samsung Hybrid DC Dimming (`SDE` dim layer) concept
 - **renoxtv** — SM8550 (`s23vendor`) port reference

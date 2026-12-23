@@ -1,3 +1,25 @@
+# Galaxy S23 Ultra (`SM-S918B` / `dm3q`) High-Frequency PWM Mod (`480Hz / 720Hz / 960Hz`) & Hybrid DC Dimming
+
+> **First open-source, empirically verified high-frequency hardware PWM + Qualcomm SDE Hybrid DC Dimming kernel mod & zero-mount KernelSU WebUI for Samsung Galaxy S23 Ultra (`S6E3HAE` / `AMB681AZ01`).**
+
+If you search for **Galaxy S23 Ultra PWM flicker fix**, **S23 Ultra eye strain**, **240Hz to 960Hz PWM mod**, **S23 Ultra Hybrid DC Dimming**, or **S6E3HAE `0xBD` / Manual AOR**: this repository provides:
+
+- **Clean integer-harmonic hardware PWM presets** (`480Hz`, `720Hz`, **`960Hz ★`** @ `120Hz`; auto-scaled `×0.8` on `96Hz` battery mode) with **zero seam lines**.
+- **Voltage-free `Manual AOR` (`0x98[0x19F..0x1A2]`)** pulse-width compensation so `960Hz` stays bright with **4× thinner off-pulses** while keeping ON-time strictly `<= 84%` (within factory limits).
+- **Qualcomm SDE Hybrid DC Dimming (`dc_dimming`)** to stop PWM duty-cycle widening at low night brightness without grey overlays.
+- **Zero-mount KernelSU / APatch WebUI module (`s23u_pwm_control` v1.1.0)** with `skip_mount`, SUSFS-safe design, Arabic/English UI, live `read_mtp` readout, and **Safe 6-Second Auto-Revert Test Mode**.
+- **Opt-in by default:** Everything boots at stock (`240Hz`, `dc_dimming=0`, stock `AOR`). DDIC voltage rails (`ELVDD`, `ELVSS`, `VGH`, `VGL`) and permanent OTP/MTP memory are never touched.
+
+| Resource | Link |
+| --- | --- |
+| Full Guide, Register Table & FAQ (EN + AR) | [docs/S23_ULTRA_PWM_HYBRID_DC.md](docs/S23_ULTRA_PWM_HYBRID_DC.md) |
+| KernelSU WebUI Module Source (`v1.1.0`) | [modules/s23u_pwm_control/](modules/s23u_pwm_control/) |
+| Prebuilt Flashable Kernel V2 + WebUI ZIP | [GitHub Releases (`v2.0-s23u-pwm`)](https://github.com/Akramx15/android_kernel_samsung_sm8550/releases/tag/v2.0-s23u-pwm) |
+
+**Keywords:** `samsung galaxy s23 ultra pwm`, `s23 ultra 480hz 960hz pwm mod`, `s23 ultra dc dimming`, `s23 ultra eye strain fix`, `s6e3hae amb681az01 0xbd manual aor`, `sm8550 dm3q kernelsu webui`, `pwm sensitive oled flicker android 15 16 17`.
+
+---
+
 # GoRhanHee Kernel
 
 <p align="center">
