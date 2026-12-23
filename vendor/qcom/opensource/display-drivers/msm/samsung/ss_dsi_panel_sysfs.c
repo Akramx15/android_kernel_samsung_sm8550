@@ -6352,19 +6352,18 @@ static ssize_t ss_dc_dimming_threshold_store(struct device *dev,
 	return size;
 }
 
-static u8 pwm_bd_tx_buf[6] = { 0xBD, 0xE3, 0x21, 0x01, 0x03, 0x03 };
-static u8 pwm_bd_commit_buf[2] = { 0xF7, 0x0F };
-static bool pwm_bd_active;
-
 static ssize_t ss_pwm_bd_cmd_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
-	if (pwm_bd_active) {
+	bool bd_active = false;
+	u8 bytes[5];
+
+	ss_pwm_get_state(&bd_active, bytes, NULL, NULL, NULL);
+	if (bd_active) {
 		return scnprintf(buf, PAGE_SIZE,
 				 "active: %02x %02x %02x %02x %02x\n",
-				 pwm_bd_tx_buf[1], pwm_bd_tx_buf[2],
-				 pwm_bd_tx_buf[3], pwm_bd_tx_buf[4],
-				 pwm_bd_tx_buf[5]);
+				 bytes[0], bytes[1], bytes[2],
+				 bytes[3], bytes[4]);
 	}
 
 	return scnprintf(buf, PAGE_SIZE, "stock: e3 21 01 03 03\n");
@@ -6376,48 +6375,138 @@ static ssize_t ss_pwm_bd_cmd_store(struct device *dev,
 	struct samsung_display_driver_data *vdd =
 		(struct samsung_display_driver_data *)dev_get_drvdata(dev);
 	unsigned int b[5];
+	u8 bytes[5];
+	int ret;
 
 	if (IS_ERR_OR_NULL(vdd))
 		return -ENODEV;
 
-	if (!ss_is_ready_to_send_cmd(vdd) || ss_is_panel_lpm(vdd)) {
-		LCD_INFO(vdd, "pwm_bd_cmd: panel not ready (state=%d, lpm=%d)\n",
-			 vdd->panel_state, ss_is_panel_lpm(vdd));
+	if (sysfs_streq(buf, "reset") || sysfs_streq(buf, "stock") ||
+	    sysfs_streq(buf, "off")) {
+		ss_pwm_reset_override(vdd);
+		LCD_INFO(vdd, "pwm_bd_cmd: reset to stock e3 21 01 03 03\n");
 		return size;
 	}
 
-	if (sysfs_streq(buf, "reset")) {
-		pwm_bd_tx_buf[0] = 0xBD;
-		pwm_bd_tx_buf[1] = 0xE3;
-		pwm_bd_tx_buf[2] = 0x21;
-		pwm_bd_tx_buf[3] = 0x01;
-		pwm_bd_tx_buf[4] = 0x03;
-		pwm_bd_tx_buf[5] = 0x03;
-		pwm_bd_active = false;
-		LCD_INFO(vdd, "pwm_bd_cmd: reset to stock e3 21 01 03 03\n");
-	} else {
-		if (sscanf(buf, "%x %x %x %x %x",
-			   &b[0], &b[1], &b[2], &b[3], &b[4]) != 5 ||
-		    b[0] > 0xFF || b[1] > 0xFF || b[2] > 0xFF ||
-		    b[3] > 0xFF || b[4] > 0xFF) {
-			LCD_ERR(vdd, "pwm_bd_cmd: expected 'reset' or 5 hex bytes\n");
-			return -EINVAL;
-		}
-		pwm_bd_tx_buf[0] = 0xBD;
-		pwm_bd_tx_buf[1] = (u8)b[0];
-		pwm_bd_tx_buf[2] = (u8)b[1];
-		pwm_bd_tx_buf[3] = (u8)b[2];
-		pwm_bd_tx_buf[4] = (u8)b[3];
-		pwm_bd_tx_buf[5] = (u8)b[4];
-		pwm_bd_active = true;
-		LCD_INFO(vdd, "pwm_bd_cmd: send BD %02x %02x %02x %02x %02x\n",
-			 pwm_bd_tx_buf[1], pwm_bd_tx_buf[2],
-			 pwm_bd_tx_buf[3], pwm_bd_tx_buf[4],
-			 pwm_bd_tx_buf[5]);
+	if (sscanf(buf, "%x %x %x %x %x",
+		   &b[0], &b[1], &b[2], &b[3], &b[4]) != 5 ||
+	    b[0] > 0xFF || b[1] > 0xFF || b[2] > 0xFF ||
+	    b[3] > 0xFF || b[4] > 0xFF) {
+		LCD_ERR(vdd, "pwm_bd_cmd: expected 'reset' or 5 hex bytes\n");
+		return -EINVAL;
 	}
 
-	ss_write_mtp(vdd, sizeof(pwm_bd_tx_buf), pwm_bd_tx_buf);
-	ss_write_mtp(vdd, sizeof(pwm_bd_commit_buf), pwm_bd_commit_buf);
+	bytes[0] = (u8)b[0];
+	bytes[1] = (u8)b[1];
+	bytes[2] = (u8)b[2];
+	bytes[3] = (u8)b[3];
+	bytes[4] = (u8)b[4];
+
+	ret = ss_pwm_set_bd_cmd(vdd, bytes, true);
+	if (ret)
+		return ret;
+
+	return size;
+}
+
+static ssize_t ss_pwm_freq_mode_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	bool bd_active = false;
+	u8 bytes[5];
+	int freq_hz = 240;
+
+	ss_pwm_get_state(&bd_active, bytes, NULL, NULL, &freq_hz);
+	return scnprintf(buf, PAGE_SIZE,
+			 "%s (%dhz, bd1=0x%02x) [modes: stock/240 480 720 850 960 1040 1200]\n",
+			 bd_active ? "active" : "stock", freq_hz, bytes[1]);
+}
+
+static ssize_t ss_pwm_freq_mode_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t size)
+{
+	struct samsung_display_driver_data *vdd =
+		(struct samsung_display_driver_data *)dev_get_drvdata(dev);
+	char kbuf[32];
+	char *s;
+	int val;
+	int ret;
+
+	if (IS_ERR_OR_NULL(vdd))
+		return -ENODEV;
+
+	strscpy(kbuf, buf, sizeof(kbuf));
+	s = strim(kbuf);
+
+	if (sysfs_streq(s, "stock") || sysfs_streq(s, "off") ||
+	    sysfs_streq(s, "reset")) {
+		ret = ss_pwm_set_freq_mode(vdd, 240);
+	} else {
+		ret = kstrtoint(s, 10, &val);
+		if (ret)
+			return -EINVAL;
+		ret = ss_pwm_set_freq_mode(vdd, val);
+	}
+
+	if (ret)
+		return ret;
+
+	return size;
+}
+
+static ssize_t ss_pwm_aor_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	u8 bytes[5];
+	bool aor_active = false;
+	int aor_lines = 0;
+	int safe_min;
+
+	ss_pwm_get_state(NULL, bytes, &aor_active, &aor_lines, NULL);
+	safe_min = ss_pwm_get_safe_min_aor(bytes[1]);
+
+	if (aor_active) {
+		return scnprintf(buf, PAGE_SIZE,
+				 "active: %d (0x%04x, safe_min=%d, stock_max=%d, bd1=0x%02x)\n",
+				 aor_lines, aor_lines, safe_min,
+				 SS_PWM_AOR_STOCK_120HS, bytes[1]);
+	}
+
+	return scnprintf(buf, PAGE_SIZE,
+			 "stock (safe_min=%d, stock_max=%d, bd1=0x%02x)\n",
+			 safe_min, SS_PWM_AOR_STOCK_120HS, bytes[1]);
+}
+
+static ssize_t ss_pwm_aor_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t size)
+{
+	struct samsung_display_driver_data *vdd =
+		(struct samsung_display_driver_data *)dev_get_drvdata(dev);
+	char kbuf[32];
+	char *s;
+	int val;
+	int ret;
+
+	if (IS_ERR_OR_NULL(vdd))
+		return -ENODEV;
+
+	strscpy(kbuf, buf, sizeof(kbuf));
+	s = strim(kbuf);
+
+	if (sysfs_streq(s, "off") || sysfs_streq(s, "stock") ||
+	    sysfs_streq(s, "reset")) {
+		ret = ss_pwm_set_aor_override(vdd, 0, false);
+	} else if (sysfs_streq(s, "auto") || sysfs_streq(s, "safe")) {
+		ret = ss_pwm_set_aor_override(vdd, 0, true);
+	} else {
+		ret = kstrtoint(s, 0, &val);
+		if (ret || val < 0)
+			return -EINVAL;
+		ret = ss_pwm_set_aor_override(vdd, val, false);
+	}
+
+	if (ret)
+		return ret;
 
 	return size;
 }
@@ -6426,6 +6515,9 @@ static DEVICE_ATTR(dc_dimming, 0664, ss_dc_dimming_show, ss_dc_dimming_store);
 static DEVICE_ATTR(dc_dimming_threshold, 0664, ss_dc_dimming_threshold_show,
 		   ss_dc_dimming_threshold_store);
 static DEVICE_ATTR(pwm_bd_cmd, 0664, ss_pwm_bd_cmd_show, ss_pwm_bd_cmd_store);
+static DEVICE_ATTR(pwm_freq_mode, 0664, ss_pwm_freq_mode_show,
+		   ss_pwm_freq_mode_store);
+static DEVICE_ATTR(pwm_aor, 0664, ss_pwm_aor_show, ss_pwm_aor_store);
 #endif
 
 static struct attribute *panel_sysfs_attributes[] = {
@@ -6502,6 +6594,8 @@ static struct attribute *panel_sysfs_attributes[] = {
 	&dev_attr_dc_dimming.attr,
 	&dev_attr_dc_dimming_threshold.attr,
 	&dev_attr_pwm_bd_cmd.attr,
+	&dev_attr_pwm_freq_mode.attr,
+	&dev_attr_pwm_aor.attr,
 #endif
 	&dev_attr_spi_if_sel.attr,
 	&dev_attr_ccd_state.attr,
