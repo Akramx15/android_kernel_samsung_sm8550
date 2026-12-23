@@ -127,7 +127,20 @@ echo 0 > /sys/class/lcd/panel/dc_dimming
 
 ---
 
-## 4. Credits
+## 4. KernelSU WebUI Module (`s23u_pwm_control`)
+
+A zero-mount (`skip_mount`), APK-free **KernelSU / APatch WebUI** module is included under `modules/s23u_pwm_control/` so you can switch modes cleanly without touching root apps or mounting any files:
+
+- **SUSFS & root-detector safe:** Uses `skip_mount` (zero OverlayFS/bind mounts), no Zygisk, no extra APK, and exits immediately after applying on boot.
+- **96Hz / 120Hz aware:** Automatically displays real effective PWM (`×0.8` when on `96Hz`) and scales `Safe Manual AOR` lines (`×1.25`, capped at `504`) so `96Hz` battery-saving mode stays strictly within factory `96HS` duty-cycle limits.
+- **Live `read_mtp` readout:** Verifies `0xBD` and `0x98[0x19F]` directly inside the panel DDIC.
+- **Bilingual UI:** Arabic (RTL) and English switcher included offline.
+
+Install the packaged `s23u_pwm_control-v1.0.0.zip` in **KernelSU Next / APatch**, then open **Modules → S23 Ultra PWM & Hybrid DC Control → Open WebUI**.
+
+---
+
+## 5. Credits
 
 - **DevriesL** — original Samsung Hybrid DC Dimming (`SDE` dim layer) concept
 - **renoxtv** — SM8550 (`s23vendor`) port reference

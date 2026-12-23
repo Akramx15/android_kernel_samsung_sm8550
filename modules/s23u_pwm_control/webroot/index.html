@@ -1,0 +1,665 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>S23U PWM & Hybrid DC Control</title>
+<style>
+  :root {
+    --bg: #000000;
+    --card: #111318;
+    --card-border: #222631;
+    --text: #eef1f7;
+    --muted: #8b95a7;
+    --accent: #38bdf8;
+    --accent-dim: rgba(56,189,248,0.14);
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --danger: #ef4444;
+    --btn: #1c2029;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0;
+    padding: 14px 14px 32px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.45;
+  }
+  .wrap { max-width: 560px; margin: 0 auto; }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  h1 { font-size: 1.08rem; margin: 0; font-weight: 700; }
+  .sub { font-size: 0.78rem; color: var(--muted); margin-top: 2px; }
+  .lang-btn {
+    border: 1px solid var(--card-border);
+    background: var(--card);
+    color: var(--text);
+    border-radius: 10px;
+    padding: 6px 12px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    border-radius: 14px;
+    padding: 14px;
+    margin-bottom: 12px;
+  }
+  .card-title {
+    font-size: 0.9rem;
+    font-weight: 700;
+    margin: 0 0 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .pill {
+    font-size: 0.72rem;
+    font-weight: 600;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: var(--accent-dim);
+    color: var(--accent);
+    white-space: nowrap;
+  }
+  .pill.ok { background: rgba(34,197,94,0.14); color: var(--ok); }
+  .pill.warn { background: rgba(245,158,11,0.14); color: var(--warn); }
+  .pill.err { background: rgba(239,68,68,0.14); color: var(--danger); }
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+  }
+  .stat {
+    background: #090b0f;
+    border: 1px solid #1b1f29;
+    border-radius: 10px;
+    padding: 9px 8px;
+    text-align: center;
+  }
+  .stat .lbl { font-size: 0.7rem; color: var(--muted); }
+  .stat .val { font-size: 1rem; font-weight: 700; margin-top: 2px; direction: ltr; }
+  .row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .row + .row { margin-top: 12px; }
+  .desc { font-size: 0.75rem; color: var(--muted); margin-top: 2px; }
+  .switch {
+    position: relative;
+    width: 48px;
+    height: 28px;
+    flex-shrink: 0;
+  }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute; inset: 0;
+    background: #272c38;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background .18s ease;
+  }
+  .slider::before {
+    content: "";
+    position: absolute;
+    height: 22px; width: 22px;
+    left: 3px; bottom: 3px;
+    background: #fff;
+    border-radius: 50%;
+    transition: transform .18s ease;
+  }
+  .switch input:checked + .slider { background: var(--accent); }
+  .switch input:checked + .slider::before { transform: translateX(20px); }
+  input[type="range"] {
+    width: 100%;
+    accent-color: var(--accent);
+    margin-top: 8px;
+  }
+  .presets {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+  }
+  .preset {
+    background: var(--btn);
+    border: 1px solid var(--card-border);
+    color: var(--text);
+    border-radius: 10px;
+    padding: 9px 4px;
+    text-align: center;
+    cursor: pointer;
+    transition: border-color .15s, background .15s;
+  }
+  .preset.active {
+    background: var(--accent-dim);
+    border-color: var(--accent);
+  }
+  .preset .main { font-size: 0.88rem; font-weight: 700; direction: ltr; }
+  .preset .subhz { font-size: 0.68rem; color: var(--muted); margin-top: 2px; direction: ltr; }
+  .preset.active .subhz { color: var(--accent); }
+  .seg {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+  }
+  .seg button {
+    background: var(--btn);
+    border: 1px solid var(--card-border);
+    color: var(--text);
+    border-radius: 10px;
+    padding: 9px 6px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .seg button.active {
+    background: var(--accent-dim);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .actions {
+    display: grid;
+    grid-template-columns: 1.5fr 1fr;
+    gap: 8px;
+    margin-top: 12px;
+  }
+  .btn-primary, .btn-sec, .btn-danger {
+    border: 1px solid transparent;
+    border-radius: 12px;
+    padding: 12px 10px;
+    font-size: 0.88rem;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .btn-primary { background: var(--accent); color: #04121b; }
+  .btn-sec { background: var(--btn); border-color: var(--card-border); color: var(--text); }
+  .btn-danger {
+    width: 100%;
+    margin-top: 8px;
+    background: rgba(239,68,68,0.12);
+    border-color: rgba(239,68,68,0.35);
+    color: #fca5a5;
+  }
+  .mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.72rem;
+    direction: ltr;
+    text-align: left;
+    background: #090b0f;
+    border: 1px solid #1b1f29;
+    border-radius: 10px;
+    padding: 9px 10px;
+    color: #cbd5e1;
+    word-break: break-all;
+    white-space: pre-wrap;
+  }
+  .toast {
+    margin-top: 10px;
+    font-size: 0.78rem;
+    padding: 8px 10px;
+    border-radius: 10px;
+    display: none;
+  }
+  .toast.show { display: block; }
+  .toast.ok { background: rgba(34,197,94,0.14); color: #86efac; border: 1px solid rgba(34,197,94,0.3); }
+  .toast.err { background: rgba(239,68,68,0.14); color: #fca5a5; border: 1px solid rgba(239,68,68,0.3); }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1 id="t-title">تحكم PWM و Hybrid DC</h1>
+      <div class="sub" id="t-sub">Galaxy S23 Ultra (S6E3HAE) · صفر mounts وآمن مع SUSFS</div>
+    </div>
+    <button class="lang-btn" id="langToggle" type="button">EN</button>
+  </header>
+
+  <section class="card">
+    <div class="card-title">
+      <span id="t-live">الحالة الحية</span>
+      <span class="pill" id="kernelBadge">...</span>
+    </div>
+    <div class="stats">
+      <div class="stat">
+        <div class="lbl" id="t-vrr">تردد الشاشة</div>
+        <div class="val" id="statVrr">-- Hz</div>
+      </div>
+      <div class="stat">
+        <div class="lbl" id="t-eff">الـ PWM الفعلي</div>
+        <div class="val" id="statEff">-- Hz</div>
+      </div>
+      <div class="stat">
+        <div class="lbl" id="t-bl">السطوع</div>
+        <div class="val" id="statBl">--</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-title">
+      <span id="t-dc-title">التعتيم الهجين (Hybrid DC Dimming)</span>
+      <span class="pill ok" id="dcBadge">OFF</span>
+    </div>
+    <div class="row">
+      <div>
+        <div id="t-dc-lbl">تفعيل SDE Dim Layer</div>
+        <div class="desc" id="t-dc-desc">يثبت سطوع الهاردوير فوق الحد الآمن ويعتم برمجياً بلا تشويه</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="dcToggle">
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="row" style="display:block;margin-top:12px;">
+      <div class="row">
+        <span id="t-thresh-lbl">حد التثبيت (Threshold)</span>
+        <span class="pill" id="threshVal">73</span>
+      </div>
+      <input type="range" id="threshRange" min="40" max="120" step="1" value="73">
+      <div class="desc" id="t-thresh-desc">القيمة الافتراضية لـ S23 Ultra هي 73 (~99 شمعة)</div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-title">
+      <span id="t-pwm-title">تردد الهاردوير (0xBD PWM)</span>
+      <span class="pill" id="modeBadge">240Hz</span>
+    </div>
+    <div class="presets" id="presetGrid"></div>
+    <div class="desc" style="margin-top:10px;" id="t-pwm-note">عند استخدام 96Hz يُضرب التردد الفعلي تلقائياً في 0.8 (توفير بطارية كامل بلا مشاكل).</div>
+  </section>
+
+  <section class="card">
+    <div class="card-title">
+      <span id="t-aor-title">تنحيف النبضة (Manual AOR)</span>
+      <span class="pill" id="aorBadge">off</span>
+    </div>
+    <div class="seg" id="aorSeg">
+      <button type="button" data-aor="off" id="t-aor-off">إيقاف</button>
+      <button type="button" data-aor="safe" id="t-aor-safe">آمن تلقائي</button>
+      <button type="button" data-aor="custom" id="t-aor-custom">يدوي</button>
+    </div>
+    <div class="desc" style="margin-top:8px;" id="aorHint"></div>
+    <div id="aorCustomWrap" class="hidden" style="margin-top:10px;">
+      <div class="row">
+        <span id="t-aor-lines">عدد الأسطر (lines)</span>
+        <span class="pill" id="aorCustomVal">132</span>
+      </div>
+      <input type="range" id="aorRange" min="112" max="504" step="2" value="132">
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="row">
+      <div>
+        <div id="t-boot-lbl">تطبيق تلقائي عند الإقلاع</div>
+        <div class="desc" id="t-boot-desc">ينفذ مرة واحدة بعد فتح الشاشة ثم يخرج (صفر خدمات في الخلفية)</div>
+      </div>
+      <label class="switch">
+        <input type="checkbox" id="bootToggle">
+        <span class="slider"></span>
+      </label>
+    </div>
+    <div class="actions">
+      <button type="button" class="btn-primary" id="applyBtn">تطبيق الآن</button>
+      <button type="button" class="btn-sec" id="refreshBtn">تحديث القراءة</button>
+    </div>
+    <button type="button" class="btn-danger" id="resetBtn">استعادة المصنع بالكامل</button>
+    <div class="toast" id="toast"></div>
+  </section>
+
+  <section class="card">
+    <div class="card-title">
+      <span id="t-mtp-title">قراءة السجلات الحية (read_mtp)</span>
+    </div>
+    <div class="mono" id="mtpBox">...</div>
+  </section>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  var CTL = "/data/adb/modules/s23u_pwm_control/pwm_ctl.sh";
+  var MODES = [240, 480, 720, 850, 960, 1040, 1200];
+  var SAFE_120 = { 240: 504, 480: 256, 720: 176, 850: 148, 960: 132, 1040: 124, 1200: 112 };
+  var SAFE_96  = { 240: 504, 480: 320, 720: 220, 850: 185, 960: 165, 1040: 155, 1200: 140 };
+
+  var I18N = {
+    ar: {
+      dir: "rtl", lang: "ar", toggle: "EN",
+      title: "تحكم PWM و Hybrid DC",
+      sub: "Galaxy S23 Ultra (S6E3HAE) · صفر mounts وآمن مع SUSFS",
+      live: "الحالة الحية",
+      vrr: "تردد الشاشة",
+      eff: "الـ PWM الفعلي",
+      bl: "السطوع",
+      dcTitle: "التعتيم الهجين (Hybrid DC Dimming)",
+      dcLbl: "تفعيل SDE Dim Layer",
+      dcDesc: "يثبت سطوع الهاردوير فوق الحد الآمن ويعتم برمجياً بلا تشويه",
+      threshLbl: "حد التثبيت (Threshold)",
+      threshDesc: "القيمة الافتراضية لـ S23 Ultra هي 73 (~99 شمعة)",
+      pwmTitle: "تردد الهاردوير (0xBD PWM)",
+      pwmNote: "عند استخدام 96Hz يُضرب التردد الفعلي تلقائياً في 0.8 (توفير بطارية كامل بلا مشاكل).",
+      aorTitle: "تنحيف النبضة (Manual AOR)",
+      aorOff: "إيقاف",
+      aorSafe: "آمن تلقائي",
+      aorCustom: "يدوي",
+      aorLines: "عدد الأسطر (lines)",
+      bootLbl: "تطبيق تلقائي عند الإقلاع",
+      bootDesc: "ينفذ مرة واحدة بعد فتح الشاشة ثم يخرج (صفر خدمات في الخلفية)",
+      apply: "تطبيق الآن",
+      refresh: "تحديث القراءة",
+      reset: "استعادة المصنع بالكامل",
+      mtpTitle: "قراءة السجلات الحية (read_mtp)",
+      kernelOk: "Kernel V2 جاهز",
+      kernelNo: "يلزم Kernel V2",
+      stock: "أصلي",
+      hintOff: "استخدام جدول AOR الافتراضي من سامسونج (قد يصبح السطوع أغمق على الترددات العالية).",
+      hintSafe: function (vrr, lines) {
+        return "تعديل تلقائي آمن لـ " + vrr + "Hz: الحد الأدنى المحسوب = " + lines + " سطر (إضاءة <= 84%).";
+      },
+      hintCustom: function (min) {
+        return "النطاق اليدوي: " + min + " إلى 504 سطر (الكرنيل يمنع النزول عن الحد الآمن).";
+      },
+      noBridge: "افتح هذه الصفحة من داخل KernelSU Next / APatch لتنفيذ أوامر الروت.",
+      applied: "تم التطبيق بنجاح",
+      resetDone: "تمت استعادة المصنع بالكامل"
+    },
+    en: {
+      dir: "ltr", lang: "en", toggle: "عربي",
+      title: "PWM & Hybrid DC Control",
+      sub: "Galaxy S23 Ultra (S6E3HAE) · Zero-mount & SUSFS safe",
+      live: "Live Status",
+      vrr: "Refresh Rate",
+      eff: "Effective PWM",
+      bl: "Backlight",
+      dcTitle: "Hybrid DC Dimming",
+      dcLbl: "Enable SDE Dim Layer",
+      dcDesc: "Clamps hardware brightness above PWM knee and dims smoothly via SDE",
+      threshLbl: "Clamp Threshold",
+      threshDesc: "Default S23 Ultra knee is 73 (~99 nits)",
+      pwmTitle: "Hardware PWM (0xBD)",
+      pwmNote: "At 96Hz, effective PWM scales by 0.8x automatically (safe battery-saving mode).",
+      aorTitle: "Pulse Width (Manual AOR)",
+      aorOff: "Off",
+      aorSafe: "Safe Auto",
+      aorCustom: "Custom",
+      aorLines: "AOR Lines",
+      bootLbl: "Apply on Boot",
+      bootDesc: "Runs once after display wakes then exits (zero background daemons)",
+      apply: "Apply Now",
+      refresh: "Refresh MTP",
+      reset: "Reset to Stock",
+      mtpTitle: "Live DDIC Registers (read_mtp)",
+      kernelOk: "Kernel V2 Ready",
+      kernelNo: "Kernel V2 Missing",
+      stock: "Stock",
+      hintOff: "Uses Samsung factory AOR table (higher PWM modes appear dimmer).",
+      hintSafe: function (vrr, lines) {
+        return "Auto-scaled for " + vrr + "Hz: safe floor = " + lines + " lines (ON-time <= 84%).";
+      },
+      hintCustom: function (min) {
+        return "Manual range: " + min + " to 504 lines (kernel clamps unsafe low values).";
+      },
+      noBridge: "Open this page inside KernelSU Next / APatch to run root commands.",
+      applied: "Applied successfully",
+      resetDone: "Restored to stock defaults"
+    }
+  };
+
+  var state = {
+    lang: "ar",
+    vrr: 120,
+    mode: 240,
+    aorMode: "off",
+    aorCustom: 132
+  };
+
+  function $(id) { return document.getElementById(id); }
+
+  function ksuExec(cmd) {
+    return new Promise(function (resolve, reject) {
+      if (typeof window.ksu !== "undefined" && typeof window.ksu.exec === "function") {
+        var cb = "_s23u_cb_" + Date.now() + "_" + Math.floor(Math.random() * 10000);
+        window[cb] = function (errno, stdout, stderr) {
+          delete window[cb];
+          resolve({ errno: errno, stdout: stdout || "", stderr: stderr || "" });
+        };
+        try {
+          window.ksu.exec(cmd, "{}", cb);
+        } catch (e) {
+          delete window[cb];
+          reject(e);
+        }
+      } else {
+        reject(new Error(I18N[state.lang].noBridge));
+      }
+    });
+  }
+
+  function showToast(msg, isErr) {
+    var el = $("toast");
+    el.textContent = msg;
+    el.className = "toast show " + (isErr ? "err" : "ok");
+  }
+
+  function effHz(mode, vrr) {
+    if (mode === 240) return Math.round(vrr * 2);
+    return (vrr === 96 || vrr === 48) ? Math.round(mode * 0.8) : mode;
+  }
+
+  function safeLines(mode, vrr) {
+    return (vrr === 96 || vrr === 48) ? (SAFE_96[mode] || 504) : (SAFE_120[mode] || 504);
+  }
+
+  function renderPresets() {
+    var grid = $("presetGrid");
+    var t = I18N[state.lang];
+    grid.innerHTML = "";
+    MODES.forEach(function (m) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "preset" + (state.mode === m ? " active" : "");
+      var eff = effHz(m, state.vrr);
+      var main = m === 240 ? t.stock : (m + "Hz");
+      btn.innerHTML = '<div class="main">' + main + '</div><div class="subhz">~' + eff + 'Hz</div>';
+      btn.addEventListener("click", function () {
+        state.mode = m;
+        if (m === 240) state.aorMode = "off";
+        var minA = safeLines(m, state.vrr);
+        if (state.aorCustom < minA) state.aorCustom = minA;
+        $("aorRange").min = String(minA);
+        $("aorRange").value = String(state.aorCustom);
+        $("aorCustomVal").textContent = String(state.aorCustom);
+        renderDynamic();
+      });
+      grid.appendChild(btn);
+    });
+  }
+
+  function renderDynamic() {
+    var t = I18N[state.lang];
+    var dcOn = $("dcToggle").checked;
+    $("dcBadge").textContent = dcOn ? "ON" : "OFF";
+    $("dcBadge").className = "pill " + (dcOn ? "ok" : "");
+    $("threshVal").textContent = $("threshRange").value;
+    $("modeBadge").textContent = state.mode === 240 ? t.stock : (state.mode + "Hz");
+    $("statEff").textContent = "~" + effHz(state.mode, state.vrr) + " Hz";
+
+    var minA = safeLines(state.mode, state.vrr);
+    $("aorBadge").textContent = state.aorMode === "safe"
+      ? ("safe (" + minA + ")")
+      : (state.aorMode === "custom" ? String(state.aorCustom) : "off");
+
+    Array.prototype.forEach.call($("aorSeg").querySelectorAll("button"), function (b) {
+      b.className = (b.getAttribute("data-aor") === state.aorMode) ? "active" : "";
+    });
+
+    if (state.aorMode === "off") {
+      $("aorHint").textContent = t.hintOff;
+      $("aorCustomWrap").className = "hidden";
+    } else if (state.aorMode === "safe") {
+      $("aorHint").textContent = t.hintSafe(state.vrr, minA);
+      $("aorCustomWrap").className = "hidden";
+    } else {
+      $("aorHint").textContent = t.hintCustom(minA);
+      $("aorCustomWrap").className = "";
+    }
+
+    renderPresets();
+  }
+
+  function applyLang() {
+    var t = I18N[state.lang];
+    document.documentElement.lang = t.lang;
+    document.documentElement.dir = t.dir;
+    $("langToggle").textContent = t.toggle;
+    $("t-title").textContent = t.title;
+    $("t-sub").textContent = t.sub;
+    $("t-live").textContent = t.live;
+    $("t-vrr").textContent = t.vrr;
+    $("t-eff").textContent = t.eff;
+    $("t-bl").textContent = t.bl;
+    $("t-dc-title").textContent = t.dcTitle;
+    $("t-dc-lbl").textContent = t.dcLbl;
+    $("t-dc-desc").textContent = t.dcDesc;
+    $("t-thresh-lbl").textContent = t.threshLbl;
+    $("t-thresh-desc").textContent = t.threshDesc;
+    $("t-pwm-title").textContent = t.pwmTitle;
+    $("t-pwm-note").textContent = t.pwmNote;
+    $("t-aor-title").textContent = t.aorTitle;
+    $("t-aor-off").textContent = t.aorOff;
+    $("t-aor-safe").textContent = t.aorSafe;
+    $("t-aor-custom").textContent = t.aorCustom;
+    $("t-aor-lines").textContent = t.aorLines;
+    $("t-boot-lbl").textContent = t.bootLbl;
+    $("t-boot-desc").textContent = t.bootDesc;
+    $("applyBtn").textContent = t.apply;
+    $("refreshBtn").textContent = t.refresh;
+    $("resetBtn").textContent = t.reset;
+    $("t-mtp-title").textContent = t.mtpTitle;
+    renderDynamic();
+  }
+
+  function parseKV(text) {
+    var obj = {};
+    text.split(/\r?\n/).forEach(function (line) {
+      var idx = line.indexOf("=");
+      if (idx > 0) obj[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+    });
+    return obj;
+  }
+
+  function refreshStatus() {
+    var t = I18N[state.lang];
+    return ksuExec("sh " + CTL + " status").then(function (r) {
+      if (r.errno !== 0) throw new Error(r.stderr || r.stdout || "rc=" + r.errno);
+      var kv = parseKV(r.stdout);
+      var ok = kv.SUPPORTED === "1";
+      $("kernelBadge").textContent = ok ? t.kernelOk : t.kernelNo;
+      $("kernelBadge").className = "pill " + (ok ? "ok" : "err");
+      state.vrr = parseInt(kv.VRR, 10) || 120;
+      $("statVrr").textContent = state.vrr + " Hz";
+      $("statBl").textContent = kv.BL || "--";
+
+      $("dcToggle").checked = kv.DC === "1";
+      var th = parseInt(kv.THRESH || kv.CFG_DC_THRESHOLD || "73", 10);
+      if (!isNaN(th)) $("threshRange").value = String(th);
+      $("bootToggle").checked = kv.CFG_APPLY_ON_BOOT === "1";
+
+      var m = parseInt(kv.CFG_PWM_MODE || "240", 10);
+      if (MODES.indexOf(m) >= 0) state.mode = m;
+      var am = kv.CFG_AOR_MODE || "off";
+      if (am === "off" || am === "safe" || am === "custom") state.aorMode = am;
+      var ac = parseInt(kv.CFG_AOR_CUSTOM || "0", 10);
+      if (ac > 0) state.aorCustom = ac;
+
+      var minA = safeLines(state.mode, state.vrr);
+      if (state.aorCustom < minA) state.aorCustom = minA;
+      $("aorRange").min = String(minA);
+      $("aorRange").value = String(state.aorCustom);
+      $("aorCustomVal").textContent = String(state.aorCustom);
+
+      $("mtpBox").textContent =
+        "PWM: " + (kv.FREQ_RAW || "-") + "\n" +
+        "AOR: " + (kv.AOR_RAW || "-") + "\n" +
+        "BD:  " + (kv.MTP_BD || "-") + "\n" +
+        "98h: " + (kv.MTP_98 || "-");
+
+      renderDynamic();
+    }).catch(function (err) {
+      $("kernelBadge").textContent = "Offline";
+      $("kernelBadge").className = "pill warn";
+      showToast(String(err.message || err), true);
+    });
+  }
+
+  $("langToggle").addEventListener("click", function () {
+    state.lang = state.lang === "ar" ? "en" : "ar";
+    applyLang();
+  });
+
+  $("dcToggle").addEventListener("change", renderDynamic);
+  $("threshRange").addEventListener("input", renderDynamic);
+  $("aorRange").addEventListener("input", function () {
+    state.aorCustom = parseInt($("aorRange").value, 10) || 132;
+    $("aorCustomVal").textContent = String(state.aorCustom);
+    renderDynamic();
+  });
+
+  Array.prototype.forEach.call($("aorSeg").querySelectorAll("button"), function (b) {
+    b.addEventListener("click", function () {
+      var m = b.getAttribute("data-aor");
+      state.aorMode = (state.mode === 240) ? "off" : m;
+      renderDynamic();
+    });
+  });
+
+  $("applyBtn").addEventListener("click", function () {
+    var dc = $("dcToggle").checked ? 1 : 0;
+    var th = parseInt($("threshRange").value, 10) || 73;
+    var boot = $("bootToggle").checked ? 1 : 0;
+    var cmd = "sh " + CTL + " apply " + dc + " " + th + " " + state.mode + " " +
+      state.aorMode + " " + state.aorCustom + " " + boot;
+    ksuExec(cmd).then(function (r) {
+      if (r.errno !== 0) throw new Error(r.stderr || r.stdout || "rc=" + r.errno);
+      showToast(I18N[state.lang].applied + " — " + r.stdout.trim(), false);
+      setTimeout(refreshStatus, 250);
+    }).catch(function (err) {
+      showToast(String(err.message || err), true);
+    });
+  });
+
+  $("refreshBtn").addEventListener("click", refreshStatus);
+
+  $("resetBtn").addEventListener("click", function () {
+    ksuExec("sh " + CTL + " reset").then(function (r) {
+      if (r.errno !== 0) throw new Error(r.stderr || r.stdout || "rc=" + r.errno);
+      showToast(I18N[state.lang].resetDone, false);
+      setTimeout(refreshStatus, 250);
+    }).catch(function (err) {
+      showToast(String(err.message || err), true);
+    });
+  });
+
+  applyLang();
+  refreshStatus();
+})();
+</script>
+</body>
+</html>
