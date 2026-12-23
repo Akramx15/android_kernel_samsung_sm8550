@@ -461,11 +461,18 @@ struct sde_crtc {
 
 	DECLARE_BITMAP(hwfence_features_mask, HW_FENCE_FEATURES_MAX);
 	u32 hwfence_out_fences_skip;
+
+#ifdef CONFIG_HYBRID_DC_DIMMING
+	bool last_expo_dim_en;
+#endif
 };
 
 enum sde_crtc_dirty_flags {
 	SDE_CRTC_DIRTY_DEST_SCALER,
 	SDE_CRTC_DIRTY_DIM_LAYERS,
+#ifdef CONFIG_HYBRID_DC_DIMMING
+	SDE_CRTC_DIRTY_DIM_LAYER_EXPO,
+#endif
 	SDE_CRTC_NOISE_LAYER,
 	SDE_CRTC_DIRTY_MAX,
 };
@@ -555,6 +562,10 @@ struct sde_crtc_state {
 	struct sde_hw_scaler3_lut_cfg scl3_lut_cfg;
 
 	struct sde_core_perf_params new_perf;
+#ifdef CONFIG_HYBRID_DC_DIMMING
+	bool exposure_dim_layer_en;
+	struct sde_hw_dim_layer exposure_dim_layer_cfg;
+#endif
 	bool noise_layer_en;
 	struct drm_msm_noise_layer_cfg layer_cfg;
 	uint32_t cp_prop_cnt;

@@ -52,6 +52,11 @@
 #include "ss_dsi_panel_debug.h"
 #endif
 
+#ifdef CONFIG_HYBRID_DC_DIMMING
+#include "sde_expo_dim_layer.h"
+#include "ss_dsi_panel_common.h"
+#endif
+
 #define SDE_PSTATES_MAX (SDE_STAGE_MAX * 4)
 #define SDE_MULTIRECT_PLANE_MAX (SDE_STAGE_MAX * 2)
 
@@ -2007,6 +2012,16 @@ static void _sde_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 						mixer, &cstate->dim_layer[i]);
 			clear_bit(SDE_CRTC_DIRTY_DIM_LAYERS, cstate->dirty);
 		}
+#ifdef CONFIG_HYBRID_DC_DIMMING
+		if (test_bit(SDE_CRTC_DIRTY_DIM_LAYER_EXPO, cstate->dirty)) {
+			if (cstate->exposure_dim_layer_en) {
+				_sde_crtc_setup_dim_layer_cfg(crtc, sde_crtc,
+						mixer, &cstate->exposure_dim_layer_cfg);
+			}
+			sde_crtc->last_expo_dim_en = cstate->exposure_dim_layer_en;
+			clear_bit(SDE_CRTC_DIRTY_DIM_LAYER_EXPO, cstate->dirty);
+		}
+#endif
 	}
 
 end:
@@ -3353,6 +3368,87 @@ static void _sde_crtc_set_dim_layer_v1(struct drm_crtc *crtc,
 clear:
 	set_bit(SDE_CRTC_DIRTY_DIM_LAYERS, cstate->dirty);
 }
+
+#ifdef CONFIG_HYBRID_DC_DIMMING
+static int sde_crtc_config_exposure_dim_layer(struct drm_crtc_state *crtc_state,
+		int stage)
+{
+	struct sde_crtc *sde_crtc;
+	struct sde_crtc_state *cstate;
+	struct sde_kms *kms;
+	struct drm_display_mode *mode;
+	struct samsung_display_driver_data *vdd;
+	int alpha;
+
+	if (!crtc_state || !crtc_state->crtc)
+		return 0;
+
+	sde_crtc = to_sde_crtc(crtc_state->crtc);
+	cstate = to_sde_crtc_state(crtc_state);
+	kms = _sde_crtc_get_kms(crtc_state->crtc);
+	mode = &crtc_state->adjusted_mode;
+
+	if (!kms || !kms->catalog)
+		return 0;
+
+	alpha = expo_get_dim_alpha();
+	vdd = ss_get_vdd(PRIMARY_DISPLAY_NDX);
+	if (!vdd || ss_is_panel_lpm(vdd))
+		alpha = 0;
+
+	if (!alpha) {
+		cstate->exposure_dim_layer_en = false;
+		if (sde_crtc->last_expo_dim_en) {
+			set_bit(SDE_CRTC_DIRTY_DIM_LAYERS, cstate->dirty);
+			set_bit(SDE_CRTC_DIRTY_DIM_LAYER_EXPO, cstate->dirty);
+		}
+		return 0;
+	}
+
+	if (cstate->num_dim_layers >= SDE_MAX_DIM_LAYERS ||
+	    (stage + SDE_STAGE_0) >= kms->catalog->mixer[0].sblk->maxblendstages ||
+	    !mode->hdisplay || !mode->vdisplay) {
+		cstate->exposure_dim_layer_en = false;
+		if (sde_crtc->last_expo_dim_en) {
+			set_bit(SDE_CRTC_DIRTY_DIM_LAYERS, cstate->dirty);
+			set_bit(SDE_CRTC_DIRTY_DIM_LAYER_EXPO, cstate->dirty);
+		}
+		return 0;
+	}
+
+	cstate->exposure_dim_layer_cfg.flags = SDE_DRM_DIM_LAYER_INCLUSIVE;
+	cstate->exposure_dim_layer_cfg.stage = stage + SDE_STAGE_0;
+	cstate->exposure_dim_layer_cfg.rect.x = 0;
+	cstate->exposure_dim_layer_cfg.rect.y = 0;
+	cstate->exposure_dim_layer_cfg.rect.w = mode->hdisplay;
+	cstate->exposure_dim_layer_cfg.rect.h = mode->vdisplay;
+	cstate->exposure_dim_layer_cfg.color_fill =
+		(struct sde_mdss_color){0, 0, 0, alpha};
+	cstate->exposure_dim_layer_en = true;
+
+	set_bit(SDE_CRTC_DIRTY_DIM_LAYERS, cstate->dirty);
+	set_bit(SDE_CRTC_DIRTY_DIM_LAYER_EXPO, cstate->dirty);
+
+	return 0;
+}
+
+static int sde_crtc_exposure_atomic_check(struct sde_crtc_state *cstate,
+		struct plane_state *pstates, int cnt)
+{
+	int i, zpos = 0;
+
+	for (i = 0; i < cnt; i++) {
+		if (pstates[i].stage == SKIP_STAGING_PIPE_ZPOS)
+			continue;
+		if (pstates[i].stage > zpos)
+			zpos = pstates[i].stage;
+	}
+	if (cnt > 0)
+		zpos++;
+
+	return sde_crtc_config_exposure_dim_layer(&cstate->base, zpos);
+}
+#endif
 
 /**
  * _sde_crtc_set_dest_scaler - copy dest scaler settings from userspace
@@ -5059,6 +5155,9 @@ void sde_crtc_reset_sw_state(struct drm_crtc *crtc)
 
 	/* mark other properties which need to be dirty for next update */
 	set_bit(SDE_CRTC_DIRTY_DIM_LAYERS, &sde_crtc->revalidate_mask);
+#ifdef CONFIG_HYBRID_DC_DIMMING
+	set_bit(SDE_CRTC_DIRTY_DIM_LAYER_EXPO, cstate->dirty);
+#endif
 	if (cstate->num_ds_enabled)
 		set_bit(SDE_CRTC_DIRTY_DEST_SCALER, cstate->dirty);
 }
@@ -6032,6 +6131,12 @@ static int _sde_crtc_atomic_check_pstates(struct drm_crtc *crtc,
 			plane, multirect_plane, &cnt);
 	if (rc)
 		return rc;
+
+#ifdef CONFIG_HYBRID_DC_DIMMING
+	rc = sde_crtc_exposure_atomic_check(cstate, pstates, cnt);
+	if (rc)
+		return rc;
+#endif
 
 	/* assign mixer stages based on sorted zpos property */
 	rc = _sde_crtc_check_zpos(state, sde_crtc, pstates, cstate, mode, cnt);

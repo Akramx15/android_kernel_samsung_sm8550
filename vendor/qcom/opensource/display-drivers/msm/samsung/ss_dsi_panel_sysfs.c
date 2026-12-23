@@ -27,6 +27,9 @@ Copyright (C) 2015, Samsung Electronics. All rights reserved.
 #if IS_ENABLED(CONFIG_SEC_PARAM)
 #include <linux/samsung/sec_param.h>
 #endif
+#ifdef CONFIG_HYBRID_DC_DIMMING
+#include "sde_expo_dim_layer.h"
+#endif
 
 #define MAX_FILE_NAME 128
 #define TUNING_FILE_PATH "/sdcard/"
@@ -6289,6 +6292,142 @@ static DEVICE_ATTR(vlin1_test, 0644, NULL, ss_vlin1_test_store);
 static DEVICE_ATTR(fac_pretest, 0644, NULL, ss_fac_pretest_store);
 static DEVICE_ATTR(tcon_pe, 0644, ss_tcon_pre_emp_show, ss_tcon_pre_emp_store);
 
+#ifdef CONFIG_HYBRID_DC_DIMMING
+static ssize_t ss_dc_dimming_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n", expo_get_dc_dimming() ? 1 : 0);
+}
+
+static ssize_t ss_dc_dimming_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t size)
+{
+	struct samsung_display_driver_data *vdd =
+		(struct samsung_display_driver_data *)dev_get_drvdata(dev);
+	int val, ret;
+
+	if (IS_ERR_OR_NULL(vdd))
+		return -ENODEV;
+
+	ret = kstrtoint(buf, 10, &val);
+	if (ret)
+		return ret;
+
+	expo_set_dc_dimming(!!val);
+	LCD_INFO(vdd, "dc_dimming: %d (threshold=%d)\n",
+		 expo_get_dc_dimming() ? 1 : 0, expo_get_dc_threshold());
+
+	if (ss_is_ready_to_send_cmd(vdd))
+		ss_brightness_dcs(vdd, USE_CURRENT_BL_LEVEL, BACKLIGHT_NORMAL);
+
+	return size;
+}
+
+static ssize_t ss_dc_dimming_threshold_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "%d\n", expo_get_dc_threshold());
+}
+
+static ssize_t ss_dc_dimming_threshold_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t size)
+{
+	struct samsung_display_driver_data *vdd =
+		(struct samsung_display_driver_data *)dev_get_drvdata(dev);
+	int val, ret;
+
+	if (IS_ERR_OR_NULL(vdd))
+		return -ENODEV;
+
+	ret = kstrtoint(buf, 10, &val);
+	if (ret)
+		return ret;
+
+	expo_set_dc_threshold(val);
+	LCD_INFO(vdd, "dc_dimming_threshold: %d\n", expo_get_dc_threshold());
+
+	if (expo_get_dc_dimming() && ss_is_ready_to_send_cmd(vdd))
+		ss_brightness_dcs(vdd, USE_CURRENT_BL_LEVEL, BACKLIGHT_NORMAL);
+
+	return size;
+}
+
+static u8 pwm_bd_tx_buf[6] = { 0xBD, 0xE3, 0x21, 0x01, 0x03, 0x03 };
+static u8 pwm_bd_commit_buf[2] = { 0xF7, 0x0F };
+static bool pwm_bd_active;
+
+static ssize_t ss_pwm_bd_cmd_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	if (pwm_bd_active) {
+		return scnprintf(buf, PAGE_SIZE,
+				 "active: %02x %02x %02x %02x %02x\n",
+				 pwm_bd_tx_buf[1], pwm_bd_tx_buf[2],
+				 pwm_bd_tx_buf[3], pwm_bd_tx_buf[4],
+				 pwm_bd_tx_buf[5]);
+	}
+
+	return scnprintf(buf, PAGE_SIZE, "stock: e3 21 01 03 03\n");
+}
+
+static ssize_t ss_pwm_bd_cmd_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t size)
+{
+	struct samsung_display_driver_data *vdd =
+		(struct samsung_display_driver_data *)dev_get_drvdata(dev);
+	unsigned int b[5];
+
+	if (IS_ERR_OR_NULL(vdd))
+		return -ENODEV;
+
+	if (!ss_is_ready_to_send_cmd(vdd) || ss_is_panel_lpm(vdd)) {
+		LCD_INFO(vdd, "pwm_bd_cmd: panel not ready (state=%d, lpm=%d)\n",
+			 vdd->panel_state, ss_is_panel_lpm(vdd));
+		return size;
+	}
+
+	if (sysfs_streq(buf, "reset")) {
+		pwm_bd_tx_buf[0] = 0xBD;
+		pwm_bd_tx_buf[1] = 0xE3;
+		pwm_bd_tx_buf[2] = 0x21;
+		pwm_bd_tx_buf[3] = 0x01;
+		pwm_bd_tx_buf[4] = 0x03;
+		pwm_bd_tx_buf[5] = 0x03;
+		pwm_bd_active = false;
+		LCD_INFO(vdd, "pwm_bd_cmd: reset to stock e3 21 01 03 03\n");
+	} else {
+		if (sscanf(buf, "%x %x %x %x %x",
+			   &b[0], &b[1], &b[2], &b[3], &b[4]) != 5 ||
+		    b[0] > 0xFF || b[1] > 0xFF || b[2] > 0xFF ||
+		    b[3] > 0xFF || b[4] > 0xFF) {
+			LCD_ERR(vdd, "pwm_bd_cmd: expected 'reset' or 5 hex bytes\n");
+			return -EINVAL;
+		}
+		pwm_bd_tx_buf[0] = 0xBD;
+		pwm_bd_tx_buf[1] = (u8)b[0];
+		pwm_bd_tx_buf[2] = (u8)b[1];
+		pwm_bd_tx_buf[3] = (u8)b[2];
+		pwm_bd_tx_buf[4] = (u8)b[3];
+		pwm_bd_tx_buf[5] = (u8)b[4];
+		pwm_bd_active = true;
+		LCD_INFO(vdd, "pwm_bd_cmd: send BD %02x %02x %02x %02x %02x\n",
+			 pwm_bd_tx_buf[1], pwm_bd_tx_buf[2],
+			 pwm_bd_tx_buf[3], pwm_bd_tx_buf[4],
+			 pwm_bd_tx_buf[5]);
+	}
+
+	ss_write_mtp(vdd, sizeof(pwm_bd_tx_buf), pwm_bd_tx_buf);
+	ss_write_mtp(vdd, sizeof(pwm_bd_commit_buf), pwm_bd_commit_buf);
+
+	return size;
+}
+
+static DEVICE_ATTR(dc_dimming, 0664, ss_dc_dimming_show, ss_dc_dimming_store);
+static DEVICE_ATTR(dc_dimming_threshold, 0664, ss_dc_dimming_threshold_show,
+		   ss_dc_dimming_threshold_store);
+static DEVICE_ATTR(pwm_bd_cmd, 0664, ss_pwm_bd_cmd_show, ss_pwm_bd_cmd_store);
+#endif
+
 static struct attribute *panel_sysfs_attributes[] = {
 	&dev_attr_lcd_type.attr,
 	&dev_attr_cell_id.attr,
@@ -6359,6 +6498,11 @@ static struct attribute *panel_sysfs_attributes[] = {
 	&dev_attr_glut_test.attr,
 	&dev_attr_read_flash.attr,
 	&dev_attr_test_aid.attr,
+#ifdef CONFIG_HYBRID_DC_DIMMING
+	&dev_attr_dc_dimming.attr,
+	&dev_attr_dc_dimming_threshold.attr,
+	&dev_attr_pwm_bd_cmd.attr,
+#endif
 	&dev_attr_spi_if_sel.attr,
 	&dev_attr_ccd_state.attr,
 	&dev_attr_isc.attr,

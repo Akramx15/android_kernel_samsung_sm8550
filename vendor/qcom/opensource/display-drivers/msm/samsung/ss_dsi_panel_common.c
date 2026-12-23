@@ -30,6 +30,9 @@ Copyright (C) 2020, Samsung Electronics. All rights reserved.
 #if IS_ENABLED(CONFIG_INPUT_SEC_NOTIFIER)
 #include "../../../drivers/input/sec_input/sec_input.h"
 #endif
+#ifdef CONFIG_HYBRID_DC_DIMMING
+#include "sde_expo_dim_layer.h"
+#endif
 
 __visible_for_testing int ss_event_esd_recovery_init(
 		struct samsung_display_driver_data *vdd, int event, void *arg);
@@ -7624,6 +7627,31 @@ bool ss_get_acl_status(struct samsung_display_driver_data *vdd)
 		return false;
 }
 
+#ifdef CONFIG_HYBRID_DC_DIMMING
+static void ss_calc_brightness_level(struct samsung_display_driver_data *vdd,
+		int level)
+{
+	struct backlight_device *bd = GET_SDE_BACKLIGHT_DEVICE(vdd);
+	int req_level;
+
+	if (level == USE_CURRENT_BL_LEVEL)
+		req_level = bd ? bd->props.brightness : vdd->br_info.common_br.bl_level;
+	else
+		req_level = level;
+
+	if (ss_is_panel_on(vdd) &&
+	    !ss_is_panel_lpm(vdd) &&
+	    !vdd->br_info.common_br.finger_mask_hbm_on &&
+	    !(vdd->hmt.is_support && vdd->hmt.hmt_on)) {
+		vdd->br_info.common_br.bl_level = expo_map_dim_level(req_level);
+	} else {
+		expo_reset_dim_alpha();
+		if (level != USE_CURRENT_BL_LEVEL)
+			vdd->br_info.common_br.bl_level = level;
+	}
+}
+#endif
+
 /* ss_brightness_dcs() is called not in locking status.
  * Instead, calls ss_set_backlight() when you need to controll backlight
  * in locking status.
@@ -7750,10 +7778,14 @@ int ss_brightness_dcs(struct samsung_display_driver_data *vdd, int level, int ba
 	/* backup prev level */
 	vdd->br_info.common_br.prev_bl_level = vdd->br_info.common_br.bl_level;
 
+#ifdef CONFIG_HYBRID_DC_DIMMING
+	ss_calc_brightness_level(vdd, level);
+#else
 	/* store bl level from PMS */
 	if (level != USE_CURRENT_BL_LEVEL) {
 		vdd->br_info.common_br.bl_level = level;
 	}
+#endif
 
 	if (!ss_panel_attached(vdd->ndx)) {
 		ret = -EINVAL;
