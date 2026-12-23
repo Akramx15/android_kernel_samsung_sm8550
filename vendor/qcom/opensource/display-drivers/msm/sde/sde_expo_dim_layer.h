@@ -35,6 +35,7 @@ int expo_map_dim_level(int level);
 
 void ss_pwm_patch_cmd_set(struct samsung_display_driver_data *vdd,
 			  struct ss_cmd_set *set);
+u64 ss_pwm_get_te_gate_ns(struct samsung_display_driver_data *vdd);
 void ss_pwm_on_panel_wake(struct samsung_display_driver_data *vdd);
 void ss_pwm_on_panel_off(void);
 void ss_pwm_reset_override(struct samsung_display_driver_data *vdd);

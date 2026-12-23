@@ -13,6 +13,9 @@
 
 #if IS_ENABLED(CONFIG_DISPLAY_SAMSUNG)
 #include "ss_dsi_panel_common.h"
+#ifdef CONFIG_HYBRID_DC_DIMMING
+#include "sde_expo_dim_layer.h"
+#endif
 #endif
 
 #define SDE_DEBUG_CMDENC(e, fmt, ...) SDE_DEBUG("enc%d intf%d " fmt, \
@@ -372,6 +375,10 @@ static void sde_encoder_phys_cmd_panel_te_irq(void *arg, int irq_idx)
 
 }
 
+#if IS_ENABLED(CONFIG_DISPLAY_SAMSUNG) && defined(CONFIG_HYBRID_DC_DIMMING)
+static u64 ss_pwm_last_te_ns;
+#endif
+
 static void sde_encoder_phys_cmd_te_rd_ptr_irq(void *arg, int irq_idx)
 {
 	struct sde_encoder_phys *phys_enc = arg;
@@ -392,6 +399,33 @@ static void sde_encoder_phys_cmd_te_rd_ptr_irq(void *arg, int irq_idx)
 
 	if (!ctrl)
 		SDE_ERROR("error: invalid drm_conn\n");
+
+#ifdef CONFIG_HYBRID_DC_DIMMING
+	if (vdd && ndx == 0 && phys_enc && phys_enc->hw_pp &&
+	    phys_enc->hw_intf && phys_enc->hw_ctl) {
+		u64 min_te_ns = ss_pwm_get_te_gate_ns(vdd);
+
+		if (min_te_ns) {
+			u64 now_ns = ktime_get_ns();
+			u64 prev_ns = READ_ONCE(ss_pwm_last_te_ns);
+
+			if (prev_ns && now_ns > prev_ns &&
+			    (now_ns - prev_ns) < min_te_ns)
+				return;
+			if (!prev_ns && ctrl && ctrl->ctrl && phys_enc->parent) {
+				sde_encoder_helper_get_pp_line_count(
+						phys_enc->parent, info);
+				if (info[0].wr_ptr_line_count >
+				    (phys_enc->cached_mode.vdisplay / 3) &&
+				    info[0].wr_ptr_line_count < ctrl->ctrl->roi.h)
+					return;
+			}
+			WRITE_ONCE(ss_pwm_last_te_ns, now_ns);
+		} else if (READ_ONCE(ss_pwm_last_te_ns)) {
+			WRITE_ONCE(ss_pwm_last_te_ns, 0);
+		}
+	}
+#endif
 
 	if (dbg) {
 		dbg->pos_frame_te = (dbg->pos_frame_te  + 1) % MAX_TS_BUF_CNT;

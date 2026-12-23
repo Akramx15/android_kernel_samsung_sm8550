@@ -8402,7 +8402,7 @@ static bool ss_pwm_flush_bd_now(struct samsung_display_driver_data *vdd,
 
 	spin_lock_irqsave(&ss_pwm_state_lock, flags);
 	ss_pwm_hw_bd0 = bd0;
-	ss_pwm_hw_bd1 = bd1;
+	WRITE_ONCE(ss_pwm_hw_bd1, bd1);
 	if (is_stock_6)
 		ss_pwm_bd_raw_dirty = false;
 	else if (send_6_bytes)
@@ -8631,7 +8631,7 @@ void ss_pwm_patch_cmd_set(struct samsung_display_driver_data *vdd,
 		spin_lock_irqsave(&ss_pwm_state_lock, flags);
 		if (hw_bd_updated) {
 			ss_pwm_hw_bd0 = hw_bd0;
-			ss_pwm_hw_bd1 = hw_bd1;
+			WRITE_ONCE(ss_pwm_hw_bd1, hw_bd1);
 		}
 		if (patched_this_call)
 			ss_pwm_ever_patched = true;
@@ -8717,7 +8717,7 @@ void ss_pwm_on_panel_off(void)
 
 	spin_lock_irqsave(&ss_pwm_state_lock, flags);
 	ss_pwm_hw_bd0 = 0xE3;
-	ss_pwm_hw_bd1 = 0x21;
+	WRITE_ONCE(ss_pwm_hw_bd1, 0x21);
 	ss_pwm_bd_raw_dirty = false;
 	spin_unlock_irqrestore(&ss_pwm_state_lock, flags);
 }
@@ -8913,6 +8913,23 @@ int ss_pwm_set_aor_override(struct samsung_display_driver_data *vdd,
 		ss_pwm_sync_hw_if_needed(vdd);
 		ss_brightness_dcs(vdd, USE_CURRENT_BL_LEVEL, BACKLIGHT_NORMAL);
 	}
+
+	return 0;
+}
+
+u64 ss_pwm_get_te_gate_ns(struct samsung_display_driver_data *vdd)
+{
+	u8 hw_bd1 = READ_ONCE(ss_pwm_hw_bd1);
+	int cur_rr;
+
+	if (hw_bd1 < 0x23 || IS_ERR_OR_NULL(vdd))
+		return 0;
+
+	cur_rr = READ_ONCE(vdd->vrr.cur_refresh_rate);
+	if (cur_rr == 120)
+		return 7000000ULL;
+	if (cur_rr == 96)
+		return 8800000ULL;
 
 	return 0;
 }
