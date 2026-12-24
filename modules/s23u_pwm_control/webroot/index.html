@@ -119,7 +119,7 @@
   .switch input:checked + .slider { background: var(--accent); }
   .switch input:checked + .slider::before { transform: translateX(20px); }
   input[type="range"] { width: 100%; accent-color: var(--accent); margin-top: 8px; }
-  .presets { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .presets { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 8px; }
   .presets-exp { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 8px; }
   .preset {
     background: var(--btn);
@@ -280,7 +280,7 @@
   <header>
     <div>
       <h1 id="t-title">تحكم PWM و Hybrid DC</h1>
-      <div class="sub" id="t-sub">Galaxy S23 Ultra (S6E3HAE) · v1.2.0 · صفر mounts وآمن مع SUSFS</div>
+      <div class="sub" id="t-sub">Galaxy S23 Ultra (S6E3HAE) · v1.3.0 · صفر mounts وآمن مع SUSFS</div>
     </div>
     <button class="lang-btn" id="langToggle" type="button">EN</button>
   </header>
@@ -346,7 +346,7 @@
       <span class="pill" id="modeBadge">240Hz</span>
     </div>
     <div class="presets" id="cleanGrid"></div>
-    <div class="desc" style="margin-top:10px;" id="t-pwm-note">960Hz هو الخيار الذهبي: 4× أسرع وأنحف من المصنع. على 96Hz يُضرب التردد الفعلي تلقائياً في 0.8 (توفير بطارية كامل).</div>
+    <div class="desc" style="margin-top:10px;" id="t-pwm-note">720Hz هو الخيار اليومي الأنعم بلا خط سفلي، و480Hz يطابق S24 Ultra، و960Hz يعطي أعلى تردد مريح للعين (قد يظهر خط رفيع نادراً عند bottom bar). الكيرنيل V2.3 يعيد الشاشة للأصل تلقائياً تحت 96Hz (حماية YouTube 60fps من الوميض الأخضر) ويفرض 0xE1 مع Manual AOR.</div>
     <details id="expDetails">
       <summary id="t-exp-sum">أوضاع تجريبية (خط VSYNC متحرك)</summary>
       <div class="desc" id="t-exp-desc">هذه القيم ليست مضاعفاً صحيحاً لإطار الشاشة وقد يظهر خط أفقي متحرك. استخدم «اختبار آمن (6 ث)» قبل الحفظ.</div>
@@ -433,11 +433,11 @@
 (function () {
   "use strict";
   var CTL = "/data/adb/modules/s23u_pwm_control/pwm_ctl.sh";
-  var CLEAN_MODES = [240, 480, 720, 960];
+  var CLEAN_MODES = [240, 480, 600, 720, 960];
   var EXP_MODES = [850, 1040, 1200];
   var ALL_MODES = CLEAN_MODES.concat(EXP_MODES);
-  var SAFE_120 = { 240: 504, 480: 256, 720: 176, 850: 148, 960: 132, 1040: 124, 1200: 112 };
-  var SAFE_96  = { 240: 504, 480: 320, 720: 220, 850: 185, 960: 165, 1040: 155, 1200: 140 };
+  var SAFE_120 = { 240: 504, 480: 256, 600: 224, 720: 176, 850: 148, 960: 132, 1040: 124, 1200: 112 };
+  var SAFE_96  = { 240: 504, 480: 320, 600: 280, 720: 220, 850: 185, 960: 165, 1040: 155, 1200: 140 };
   var SAFE_BD1_120 = { "23": 256, "24": 224, "25": 192, "26": 192, "27": 176, "28": 148, "29": 132, "2a": 124, "2b": 112 };
   var SAFE_BD1_96  = { "23": 320, "24": 280, "25": 240, "26": 240, "27": 220, "28": 185, "29": 165, "2a": 155, "2b": 140 };
 
@@ -457,13 +457,13 @@
     ar: {
       dir: "rtl", lang: "ar", toggle: "EN",
       title: "تحكم PWM و Hybrid DC",
-      sub: "Galaxy S23 Ultra (S6E3HAE) · v1.2.0 · صفر mounts وآمن مع SUSFS",
+      sub: "Galaxy S23 Ultra (S6E3HAE) · v1.3.0 · صفر mounts وآمن مع SUSFS",
       live: "الحالة الحية", vrr: "تردد الشاشة", eff: "الـ PWM الفعلي", bl: "السطوع",
       dcTitle: "التعتيم الهجين (Hybrid DC Dimming)", dcLbl: "تفعيل SDE Dim Layer",
       dcDesc: "يثبت سطوع الهاردوير فوق الحد الآمن ويعتم برمجياً بلا تشويه",
       threshLbl: "حد التثبيت (Threshold)", threshDesc: "القيمة الافتراضية لـ S23 Ultra هي 73 (~99 شمعة)",
       pwmTitle: "الأوضاع النظيفة (بلا خط VSYNC)",
-      pwmNote: "960Hz هو الخيار الذهبي: 4× أسرع وأنحف من المصنع. على 96Hz يُضرب التردد الفعلي تلقائياً في 0.8 (توفير بطارية كامل).",
+      pwmNote: "720Hz هو الخيار اليومي الأنعم بلا خط سفلي، و480Hz يطابق S24 Ultra، و960Hz يعطي أعلى تردد مريح للعين (قد يظهر خط رفيع نادراً عند bottom bar). الكيرنيل V2.3 يعيد الشاشة للأصل تلقائياً تحت 96Hz (حماية YouTube 60fps من الوميض الأخضر) ويفرض 0xE1 مع Manual AOR.",
       expSum: "أوضاع تجريبية (خط VSYNC متحرك)",
       expDesc: "هذه القيم ليست مضاعفاً صحيحاً لإطار الشاشة وقد يظهر خط أفقي متحرك. استخدم «اختبار آمن (6 ث)» قبل الحفظ.",
       labTitle: "مختبر VSYNC و 0xBD المتقدم (اختبار آمن 6 ث)",
@@ -474,7 +474,7 @@
       bootLbl: "تطبيق تلقائي عند الإقلاع", bootDesc: "ينفذ مرة واحدة بعد فتح الشاشة ثم يخرج (صفر خدمات في الخلفية)",
       testBtn: "اختبار آمن (6 ث)", apply: "تطبيق وحفظ", confirmBtn: "تثبيت وحفظ", revertBtn: "تراجع الآن",
       refresh: "تحديث القراءة", reset: "استعادة المصنع بالكامل", mtpTitle: "قراءة السجلات الحية (read_mtp)",
-      kernelOk: "Kernel V2 جاهز", kernelNo: "يلزم Kernel V2", stock: "أصلي",
+      kernelOk: "Kernel V2.3 جاهز", kernelNo: "يلزم Kernel V2.3", stock: "أصلي",
       hintOff: "بدون Manual AOR تظل كل نبضة عريضة (~0.67ms) فتظلم الشاشة على الترددات العالية.",
       hintSafe: function (vrr, lines) {
         return "يقسم عرض النبضة تلقائياً لـ " + vrr + "Hz (" + lines + " سطر): إضاءة كاملة ونبضة أنحف 4× ضمن حدود المصنع (ON <= 84%).";
@@ -488,13 +488,13 @@
     en: {
       dir: "ltr", lang: "en", toggle: "عربي",
       title: "PWM & Hybrid DC Control",
-      sub: "Galaxy S23 Ultra (S6E3HAE) · v1.2.0 · Zero-mount & SUSFS safe",
+      sub: "Galaxy S23 Ultra (S6E3HAE) · v1.3.0 · Zero-mount & SUSFS safe",
       live: "Live Status", vrr: "Refresh Rate", eff: "Effective PWM", bl: "Backlight",
       dcTitle: "Hybrid DC Dimming", dcLbl: "Enable SDE Dim Layer",
       dcDesc: "Clamps hardware brightness above PWM knee and dims smoothly via SDE",
       threshLbl: "Clamp Threshold", threshDesc: "Default S23 Ultra knee is 73 (~99 nits)",
       pwmTitle: "Clean Harmonics (Seam-Free)",
-      pwmNote: "960Hz is the sweet spot: 4× faster and 4× thinner pulses than stock. At 96Hz, effective PWM scales by 0.8× automatically.",
+      pwmNote: "720Hz is the cleanest daily option with zero bottom-bar line; 480Hz matches S24 Ultra; 960Hz maximizes PWM frequency (occasional thin bottom-bar line on app switch). Kernel V2.3 auto-falls back to stock below 96Hz (no YouTube 60fps green flash) and enforces 0xE1 with Manual AOR.",
       expSum: "Experimental (rolling VSYNC beat line)",
       expDesc: "Non-integer frame harmonics may show a moving horizontal beat line. Try Safe 6s Test first.",
       labTitle: "Expert VSYNC & Raw 0xBD Lab (Safe 6s Test)",
@@ -505,7 +505,7 @@
       bootLbl: "Apply on Boot", bootDesc: "Runs once after display wakes then exits (zero background daemons)",
       testBtn: "Safe 6s Test", apply: "Apply & Save", confirmBtn: "Keep & Save", revertBtn: "Revert Now",
       refresh: "Refresh MTP", reset: "Reset to Stock", mtpTitle: "Live DDIC Registers (read_mtp)",
-      kernelOk: "Kernel V2 Ready", kernelNo: "Kernel V2 Missing", stock: "Stock",
+      kernelOk: "Kernel V2.3 Ready", kernelNo: "Kernel V2.3 Missing", stock: "Stock",
       hintOff: "Without Manual AOR, pulses stay factory-wide (~0.67ms) so high PWM modes look dimmer.",
       hintSafe: function (vrr, lines) {
         return "Auto-scaled for " + vrr + "Hz (" + lines + " lines): full brightness with 4× thinner pulses (ON <= 84%).";
@@ -583,7 +583,7 @@
       btn.type = "button";
       btn.className = "preset" + (isExp ? " exp" : "") + (state.mode === m ? " active" : "");
       var eff = effHz(m, state.vrr);
-      var main = m === 240 ? t.stock : (m === 960 ? "960Hz ★" : (m + "Hz"));
+      var main = m === 240 ? t.stock : (m === 720 ? "720Hz ★" : (m + "Hz"));
       btn.innerHTML = '<div class="main">' + main + '</div><div class="subhz">~' + eff + 'Hz</div>';
       btn.addEventListener("click", function () { selectMode(m); });
       el.appendChild(btn);

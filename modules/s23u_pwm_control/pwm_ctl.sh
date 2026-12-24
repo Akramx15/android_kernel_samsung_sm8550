@@ -1,6 +1,6 @@
 #!/system/bin/sh
-# Zero-mount controller for S23 Ultra (S6E3HAE) Kernel V2 PWM & Hybrid DC Dimming.
-# v1.2.0: Adds Expert VSYNC & Raw 0xBD Safe 6-Second Lab (test_raw / confirm_raw).
+# Zero-mount controller for S23 Ultra (S6E3HAE) Kernel V2.3 PWM & Hybrid DC Dimming.
+# v1.3.0: Adds 600Hz (0x24) preset, aligns with Kernel V2.3 (0xE1+AOR guard, 60Hz fallback, TE VSYNC gate).
 
 MODDIR="${0%/*}"
 CFG="$MODDIR/config.sh"
@@ -104,6 +104,7 @@ mode_to_bd1() {
   case "$1" in
     240) echo "21" ;;
     480) echo "23" ;;
+    600) echo "24" ;;
     720) echo "27" ;;
     850) echo "28" ;;
     960) echo "29" ;;
@@ -116,7 +117,8 @@ mode_to_bd1() {
 bd1_to_mode() {
   case "$(to_lower "$1")" in
     23) echo 480 ;;
-    24|25|26|27) echo 720 ;;
+    24) echo 600 ;;
+    25|26|27) echo 720 ;;
     28) echo 850 ;;
     29) echo 960 ;;
     2a) echo 1040 ;;
@@ -127,7 +129,7 @@ bd1_to_mode() {
 
 is_valid_mode() {
   case "$1" in
-    240|480|720|850|960|1040|1200) return 0 ;;
+    240|480|600|720|850|960|1040|1200) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -180,7 +182,7 @@ validate_common() {
   local boot="$4"
 
   if [ ! -f "$PANEL/pwm_freq_mode" ]; then
-    echo "ERR: kernel V2 sysfs nodes not found ($PANEL/pwm_freq_mode)" >&2
+    echo "ERR: kernel PWM sysfs nodes not found ($PANEL/pwm_freq_mode)" >&2
     return 1
   fi
   case "$dc" in

@@ -1,6 +1,6 @@
 id=s23u_pwm_control
 name=S23 Ultra PWM & Hybrid DC Control
-version=v1.2.0
-versionCode=120
+version=v1.3.0
+versionCode=130
 author=Akramx15
-description=Zero-mount KernelSU WebUI controller for Galaxy S23 Ultra (S6E3HAE) Kernel V2: clean 480/720/960Hz PWM, Hybrid DC Dimming, 96Hz/120Hz Safe Manual AOR, 6s auto-revert Test Mode, and Expert VSYNC/0xBD Lab (SUSFS safe, skip_mount).
+description=Zero-mount KernelSU WebUI controller for Galaxy S23 Ultra (S6E3HAE) Kernel V2.3: 480/600/720/960Hz PWM, Hybrid DC Dimming, 96Hz/120Hz Safe Manual AOR, 60Hz green-flash guard, lock-free TE VSYNC gate, 6s auto-revert Test Mode, and Expert 0xBD Lab (SUSFS safe, skip_mount).
