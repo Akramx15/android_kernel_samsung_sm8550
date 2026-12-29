@@ -1,2 +1,3 @@
-# KernelSU-Next pinned dev snapshot
+# BakaSU (ReSukiSU) pinned dev snapshot (UAPI v7)
 CONFIG_KSU=y
+CONFIG_KSU_MULTI_MANAGER_SUPPORT=y

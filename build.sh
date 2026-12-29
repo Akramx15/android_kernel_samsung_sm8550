@@ -11,15 +11,14 @@ export TOOLCHAIN_VERSION="r614150"
 export TOOLCHAIN_URL="https://github.com/GoRhanHee/samsung_sm8550_toolchain/releases/download/clang23-ndk26d/toolchain-clang23-ndk26d.tar.xz"
 export CLANG_TOOLCHAIN_DIR="${KERNEL_PLATFORM}/prebuilts/clang/host/linux-x86/clang-${TOOLCHAIN_VERSION}"
 export CLANG_BIN="${CLANG_TOOLCHAIN_DIR}/bin/clang"
-export KSU_NEXT_REF="896f45a78c0806cfd585c4e14e6989f867b143d7"
-export KSU_SETUP_URL="https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/${KSU_NEXT_REF}/kernel/setup.sh"
-# NoMount v2.4.0
-export NOMOUNT_REF="950d2ca6193d26fcd460e39397c31758e04d06ae"
+export KSU_REF="e2a78aaaa089afe856797f5606aef766834a5ef3"
+export KSU_SETUP_URL="https://raw.githubusercontent.com/Baka-SU/BakaSU/${KSU_REF}/kernel/setup.sh"
+# NoMount v2.4.1
+export NOMOUNT_REF="76dd549067e6b17eab588fd16cb88984cbe1f517"
 export NOMOUNT_SETUP_URL="https://raw.githubusercontent.com/maxsteeel/nomount/${NOMOUNT_REF}/kernel/setup.sh"
 
-export SUSFS_REF="c1d1da42b74771944207ec45aaceff9c57e84985"
-export SUSFS_KSU_PATCH_FILE="${SOURCE_DIR}/patches/susfs/0001-kernelsu-next-896f45a-susfs-2.4.0.patch"
-export SUSFS_KERNEL_PATCH_FILE="${SOURCE_DIR}/patches/susfs/0002-susfs-2.4.0-android13-5.15-c1d1da4.patch"
+export SUSFS_REF="021f562eae9356e5997d55a6682618231adcc276"
+export SUSFS_KERNEL_PATCH_FILE="${SOURCE_DIR}/patches/susfs/0002-susfs-2.4.0-android13-5.15-021f562.patch"
 export BASE_DEFCONFIG_FILE="${SOURCE_DIR}/custom_defconfigs/gorhanhee_defconfig"
 export AOSP_DEFCONFIG_FILE="${SOURCE_DIR}/custom_defconfigs/aosp_defconfig"
 export KSU_DEFCONFIG_FILE="${SOURCE_DIR}/custom_defconfigs/ksu_defconfig"
@@ -29,9 +28,9 @@ usage() {
     cat <<EOF
 Usage: ${SCRIPT_NAME} [vanilla|ksun|susfs] [oneui|aosp]
 
-  vanilla  Build without KernelSU-Next or SUSFS (default)
-  ksun     Build with KernelSU-Next dev (${KSU_NEXT_REF})
-  susfs    Build with KernelSU-Next dev (${KSU_NEXT_REF}) and SUSFS 2.4.0
+  vanilla  Build without BakaSU or SUSFS (default)
+  ksun     Build with BakaSU dev (${KSU_REF}, UAPI v7)
+  susfs    Build with BakaSU dev (${KSU_REF}, UAPI v7) and SUSFS 2.4.0 (${SUSFS_REF})
 
   oneui    Build for OneUI (default)
   aosp     Build for AOSP
@@ -46,7 +45,7 @@ case "${1:-vanilla}" in
     vanilla|plain|base)
         export KERNEL_MODE="vanilla"
         ;;
-    ksun|ksu)
+    ksun|ksu|bakasu)
         export KERNEL_MODE="ksun"
         ;;
     susfs|ksu-susfs)

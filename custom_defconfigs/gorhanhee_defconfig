@@ -33,6 +33,12 @@ CONFIG_POSIX_MQUEUE=y
 CONFIG_IPC_NS=y
 CONFIG_PID_NS=y
 
+# Full cgroup2 controllers for Docker/runc inside DroidSpaces (safe: all DLKMs rebuilt from source)
+CONFIG_CFS_BANDWIDTH=y
+CONFIG_CGROUP_PIDS=y
+CONFIG_CGROUP_DEVICE=y
+CONFIG_MEMCG_SWAP=y
+
 # HW Access Support
 CONFIG_DEVTMPFS=y
 

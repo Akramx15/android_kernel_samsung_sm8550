@@ -1,0 +1,29 @@
+diff --git a/drivers/input/wacom/wacom_i2c.c b/drivers/input/wacom/wacom_i2c.c
+index b7729fa..d1f9733 100644
+--- a/drivers/input/wacom/wacom_i2c.c
++++ b/drivers/input/wacom/wacom_i2c.c
+@@ -1692,11 +1692,9 @@ static irqreturn_t wacom_interrupt_pdct(int irq, void *dev_id)
+ #endif
+ 
+ 	wac_i2c->pen_pdct = gpio_get_value(wac_i2c->pdata->pdct_gpio);
+-	if (wac_i2c->pen_pdct) {
++	if (wac_i2c->pen_pdct)
+ 		wac_i2c->function_result &= ~EPEN_EVENT_PEN_OUT;
+-		if (wac_i2c->charging)
+-			start_epen_ble_charging(wac_i2c);
+-	} else
++	else
+ 		wac_i2c->function_result |= EPEN_EVENT_PEN_OUT;
+ 
+ 	if (wac_i2c->pdata->use_garage) {
+@@ -1736,6 +1734,10 @@ static irqreturn_t wacom_interrupt_pdct(int irq, void *dev_id)
+ 		wacom_pdct_survey_mode(wac_i2c);
+ 		mutex_unlock(&wac_i2c->lock);
+ 
++		/* Run coil charging only after I2C bus is resumed, switch event is sent,
++		 * and survey mode is updated (pen_pdct == 1 => pen IN garage). */
++		if (wac_i2c->pen_pdct && wac_i2c->charging)
++			start_epen_ble_charging(wac_i2c);
+ 	}
+ 
+ irq_ret:

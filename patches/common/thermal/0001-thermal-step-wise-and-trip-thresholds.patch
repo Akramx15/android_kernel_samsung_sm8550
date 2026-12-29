@@ -1,0 +1,346 @@
+diff --git a/drivers/thermal/gov_step_wise.c b/drivers/thermal/gov_step_wise.c
+index 12acb12..206338c 100644
+--- a/drivers/thermal/gov_step_wise.c
++++ b/drivers/thermal/gov_step_wise.c
+@@ -76,17 +76,13 @@ static unsigned long get_target_state(struct thermal_instance *instance,
+ 		if (throttle)
+ 			next_target = instance->upper;
+ 		break;
++	/*
++	* If 'throttle' is false, no mitigation is necessary and
++	* passive polling is already deactivated, so clear this
++	* instance state by returning THERMAL_NO_TARGET.
++	*/
+ 	case THERMAL_TREND_DROPPING:
+-		if (cur_state <= instance->lower) {
+-			if (!throttle)
+-				next_target = THERMAL_NO_TARGET;
+-		} else {
+-			if (!throttle) {
+-				next_target = cur_state - 1;
+-				if (next_target > instance->upper)
+-					next_target = instance->upper;
+-			}
+-		}
++		next_target = THERMAL_NO_TARGET;
+ 		break;
+ 	case THERMAL_TREND_DROP_FULL:
+ 		if (cur_state == instance->lower) {
+@@ -113,7 +109,8 @@ static void update_passive_instance(struct thermal_zone_device *tz,
+ 		tz->passive += value;
+ }
+ 
+-static void thermal_zone_trip_update(struct thermal_zone_device *tz, int trip)
++static void thermal_zone_trip_update(struct thermal_zone_device *tz, int trip,
++				     int trip_threshold)
+ {
+ 	int trip_temp;
+ 	enum thermal_trip_type trip_type;
+@@ -127,13 +124,13 @@ static void thermal_zone_trip_update(struct thermal_zone_device *tz, int trip)
+ 
+ 	trend = get_tz_trend(tz, trip);
+ 
+-	if (tz->temperature >= trip_temp) {
++	if (tz->temperature >= trip_threshold) {
+ 		throttle = true;
+ 		trace_thermal_zone_trip(tz, trip, trip_type);
+ 	}
+ 
+ 	dev_dbg(&tz->device, "Trip%d[type=%d,temp=%d]:trend=%d,throttle=%d\n",
+-				trip, trip_type, trip_temp, trend, throttle);
++				trip, trip_type, trip_threshold, trend, throttle);
+ 
+ 	mutex_lock(&tz->lock);
+ 
+@@ -167,22 +164,33 @@ static void thermal_zone_trip_update(struct thermal_zone_device *tz, int trip)
+ 	mutex_unlock(&tz->lock);
+ }
+ 
+-/**
+- * step_wise_throttle - throttles devices associated with the given zone
+- * @tz: thermal_zone_device
+- * @trip: trip point index
+- *
+- * Throttling Logic: This uses the trend of the thermal zone to throttle.
+- * If the thermal zone is 'heating up' this throttles all the cooling
+- * devices associated with the zone and its particular trip point, by one
+- * step. If the zone is 'cooling down' it brings back the performance of
+- * the devices by one step.
+- */
+-static int step_wise_throttle(struct thermal_zone_device *tz, int trip)
++static void step_wise_manage(struct thermal_zone_device *tz)
+ {
+ 	struct thermal_instance *instance;
++	int trip_id;
+ 
+-	thermal_zone_trip_update(tz, trip);
++	/*
++	 * Throttling Logic: Use the trend of the thermal zone to throttle.
++	 * If the thermal zone is 'heating up', throttle all of the cooling
++	 * devices associated with each trip point by one step. If the zone
++	 * is 'cooling down', it brings back the performance of the devices
++	 * by one step.
++	 */
++	for (trip_id = 0; trip_id < tz->trips; trip_id++) {
++		enum thermal_trip_type trip_type;
++		int trip_temp;
++
++		if (test_bit(trip_id, &tz->trips_disabled) ||
++		    tz->ops->get_trip_temp(tz, trip_id, &trip_temp) ||
++		    tz->ops->get_trip_type(tz, trip_id, &trip_type) ||
++		    trip_temp == THERMAL_TEMP_INVALID ||
++		    trip_type == THERMAL_TRIP_CRITICAL ||
++		    trip_type == THERMAL_TRIP_HOT)
++			continue;
++
++		thermal_zone_trip_update(tz, trip_id,
++					 thermal_zone_trip_threshold(tz, trip_id));
++	}
+ 
+ 	mutex_lock(&tz->lock);
+ 
+@@ -190,12 +198,10 @@ static int step_wise_throttle(struct thermal_zone_device *tz, int trip)
+ 		thermal_cdev_update(instance->cdev);
+ 
+ 	mutex_unlock(&tz->lock);
+-
+-	return 0;
+ }
+ 
+ static struct thermal_governor thermal_gov_step_wise = {
+-	.name		= "step_wise",
+-	.throttle	= step_wise_throttle,
++	.name	= "step_wise",
++	.manage	= step_wise_manage,
+ };
+ THERMAL_GOVERNOR_DECLARE(thermal_gov_step_wise);
+diff --git a/drivers/thermal/thermal_core.c b/drivers/thermal/thermal_core.c
+index 76277c1..3886832 100644
+--- a/drivers/thermal/thermal_core.c
++++ b/drivers/thermal/thermal_core.c
+@@ -325,8 +325,10 @@ static void monitor_thermal_zone(struct thermal_zone_device *tz)
+ 
+ static void handle_non_critical_trips(struct thermal_zone_device *tz, int trip)
+ {
+-	tz->governor ? tz->governor->throttle(tz, trip) :
+-		       def_governor->throttle(tz, trip);
++	struct thermal_governor *governor = tz->governor ?: def_governor;
++
++	if (governor->throttle)
++		governor->throttle(tz, trip);
+ }
+ 
+ void thermal_zone_device_critical(struct thermal_zone_device *tz)
+@@ -368,6 +370,7 @@ static void handle_thermal_trip(struct thermal_zone_device *tz, int trip)
+ {
+ 	enum thermal_trip_type type;
+ 	int trip_temp, hyst = 0;
++	int *threshold = &tz->trip_thresholds[trip];
+ 
+ 	/* Ignore disabled trip points */
+ 	if (test_bit(trip, &tz->trips_disabled))
+@@ -378,13 +381,42 @@ static void handle_thermal_trip(struct thermal_zone_device *tz, int trip)
+ 	if (tz->ops->get_trip_hyst)
+ 		tz->ops->get_trip_hyst(tz, trip, &hyst);
+ 
+-	if (tz->last_temperature != THERMAL_TEMP_INVALID) {
+-		if (tz->last_temperature < trip_temp &&
+-		    tz->temperature >= trip_temp)
++	if (tz->last_temperature == THERMAL_TEMP_INVALID) {
++		/* Initialization. */
++		*threshold = trip_temp;
++		if (tz->temperature >= *threshold)
++			*threshold -= hyst;
++	} else if (tz->last_temperature < *threshold) {
++		/*
++		 * The trip threshold is equal to the trip temperature, unless
++		 * the latter has changed in the meantime. In either case,
++		 * the trip is crossed if the current zone temperature is at
++		 * least equal to its temperature, but otherwise ensure that
++		 * the threshold and the trip temperature will be equal.
++		 */
++		if (tz->temperature >= trip_temp) {
+ 			thermal_notify_tz_trip_up(tz->id, trip);
+-		if (tz->last_temperature >= trip_temp &&
+-		    tz->temperature < (trip_temp - hyst))
++			*threshold = trip_temp - hyst;
++		} else {
++			*threshold = trip_temp;
++		}
++	} else {
++		/*
++		 * The previous zone temperature was above or equal to the trip
++		 * threshold, which would be equal to the "low temperature" of
++		 * the trip (its temperature minus its hysteresis), unless the
++		 * trip temperature or hysteresis had changed. In either case,
++		 * the trip is crossed if the current zone temperature is below
++		 * the low temperature of the trip, but otherwise ensure that
++		 * the trip threshold will be equal to the low temperature of
++		 * the trip.
++		 */
++		if (tz->temperature < trip_temp - hyst) {
+ 			thermal_notify_tz_trip_down(tz->id, trip);
++			*threshold = trip_temp;
++		} else {
++			*threshold = trip_temp - hyst;
++		}
+ 	}
+ 
+ 	if (type == THERMAL_TRIP_CRITICAL || type == THERMAL_TRIP_HOT)
+@@ -491,6 +523,7 @@ int thermal_zone_device_is_enabled(struct thermal_zone_device *tz)
+ void thermal_zone_device_update(struct thermal_zone_device *tz,
+ 				enum thermal_notify_event event)
+ {
++	struct thermal_governor *governor;
+ 	int count;
+ 
+ 	if (should_stop_polling(tz))
+@@ -505,13 +538,17 @@ void thermal_zone_device_update(struct thermal_zone_device *tz,
+ 
+ 	update_temperature(tz);
+ 
+-	thermal_zone_set_trips(tz);
+-
+ 	tz->notify_event = event;
+ 
+ 	for (count = 0; count < tz->trips; count++)
+ 		handle_thermal_trip(tz, count);
+ 
++        thermal_zone_set_trips(tz);
++
++	governor = tz->governor ? tz->governor : def_governor;
++	if (governor->manage)
++		governor->manage(tz);
++
+ 	trace_android_vh_get_thermal_zone_device(tz);
+ }
+ EXPORT_SYMBOL_GPL(thermal_zone_device_update);
+@@ -1235,13 +1272,23 @@ thermal_zone_device_register(const char *type, int trips, int mask,
+ 	if (!tz)
+ 		return ERR_PTR(-ENOMEM);
+ 
++	if (trips) {
++		tz->trip_thresholds = kcalloc(trips,
++					      sizeof(*tz->trip_thresholds),
++					      GFP_KERNEL);
++		if (!tz->trip_thresholds) {
++			result = -ENOMEM;
++			goto free_tz;
++		}
++	}
++
+ 	INIT_LIST_HEAD(&tz->thermal_instances);
+ 	ida_init(&tz->ida);
+ 	mutex_init(&tz->lock);
+ 	id = ida_simple_get(&thermal_tz_ida, 0, 0, GFP_KERNEL);
+ 	if (id < 0) {
+ 		result = id;
+-		goto free_tz;
++		goto free_trip_thresholds;
+ 	}
+ 
+ 	tz->id = id;
+@@ -1333,6 +1380,8 @@ release_device:
+ 	tz = NULL;
+ remove_id:
+ 	ida_simple_remove(&thermal_tz_ida, id);
++free_trip_thresholds:
++	kfree(tz->trip_thresholds);
+ free_tz:
+ 	kfree(tz);
+ 	return ERR_PTR(result);
+@@ -1395,6 +1444,8 @@ void thermal_zone_device_unregister(struct thermal_zone_device *tz)
+ 	mutex_destroy(&tz->lock);
+ 	device_unregister(&tz->device);
+ 
++	kfree(tz->trip_thresholds);
++
+ 	thermal_notify_tz_delete(tz_id);
+ }
+ EXPORT_SYMBOL_GPL(thermal_zone_device_unregister);
+diff --git a/drivers/thermal/thermal_core.h b/drivers/thermal/thermal_core.h
+index 726e327..ec20fe6 100644
+--- a/drivers/thermal/thermal_core.h
++++ b/drivers/thermal/thermal_core.h
+@@ -128,6 +128,12 @@ int thermal_build_list_of_policies(char *buf);
+ void thermal_zone_set_trips(struct thermal_zone_device *tz);
+ void thermal_set_delay_jiffies(unsigned long *delay_jiffies, int delay_ms);
+ 
++static inline int thermal_zone_trip_threshold(struct thermal_zone_device *tz,
++					      int trip_id)
++{
++	return tz->trip_thresholds[trip_id];
++}
++
+ /* sysfs I/F */
+ int thermal_zone_create_device_groups(struct thermal_zone_device *, int);
+ void thermal_zone_destroy_device_groups(struct thermal_zone_device *);
+diff --git a/drivers/thermal/thermal_helpers.c b/drivers/thermal/thermal_helpers.c
+index 3edd047..99eba74 100644
+--- a/drivers/thermal/thermal_helpers.c
++++ b/drivers/thermal/thermal_helpers.c
+@@ -139,18 +139,20 @@ void thermal_zone_set_trips(struct thermal_zone_device *tz)
+ 		goto exit;
+ 
+ 	for (i = 0; i < tz->trips; i++) {
+-		int trip_low;
++		int threshold = tz->trip_thresholds[i];
+ 
+ 		tz->ops->get_trip_temp(tz, i, &trip_temp);
+ 		tz->ops->get_trip_hyst(tz, i, &hysteresis);
+ 
+-		trip_low = trip_temp - hysteresis;
++		if (test_bit(i, &tz->trips_disabled) ||
++		    trip_temp == THERMAL_TEMP_INVALID)
++			continue;
+ 
+-		if (trip_low < tz->temperature && trip_low > low)
+-			low = trip_low;
++		if (threshold <= tz->temperature && threshold > low)
++			low = threshold;
+ 
+-		if (trip_temp > tz->temperature && trip_temp < high)
+-			high = trip_temp;
++		if (threshold >= tz->temperature && threshold < high)
++			high = threshold;
+ 	}
+ 
+ 	/* No need to change trip points */
+diff --git a/include/linux/thermal.h b/include/linux/thermal.h
+index 84fd13e..c567d4a 100644
+--- a/include/linux/thermal.h
++++ b/include/linux/thermal.h
+@@ -122,6 +122,7 @@ struct thermal_cooling_device {
+  * @devdata:	private pointer for device private data
+  * @trips:	number of trip points the thermal zone supports
+  * @trips_disabled;	bitmap for disabled trips
++ * @trip_thresholds:	trip crossing notification thresholds
+  * @passive_delay_jiffies: number of jiffies to wait between polls when
+  *			performing passive cooling.
+  * @polling_delay_jiffies: number of jiffies to wait between polls when
+@@ -182,7 +183,7 @@ struct thermal_zone_device {
+ 	struct delayed_work poll_queue;
+ 	enum thermal_notify_event notify_event;
+ 
+-	ANDROID_KABI_RESERVE(1);
++	ANDROID_KABI_USE(1, int *trip_thresholds);
+ };
+ 
+ /**
+@@ -193,6 +194,7 @@ struct thermal_zone_device {
+  *		otherwise it fails.
+  * @unbind_from_tz:	callback called when a governor is unbound from a
+  *			thermal zone.
++ * @manage:	callback called on thermal zone temperature updates
+  * @throttle:	callback called for every trip point even if temperature is
+  *		below the trip point temperature
+  * @governor_list:	node in thermal_governor_list (in thermal_core.c)
+@@ -204,7 +206,7 @@ struct thermal_governor {
+ 	int (*throttle)(struct thermal_zone_device *tz, int trip);
+ 	struct list_head	governor_list;
+ 
+-	ANDROID_KABI_RESERVE(1);
++	ANDROID_KABI_USE(1, void (*manage)(struct thermal_zone_device *tz));
+ };
+ 
+ /* Structure that holds binding parameters for a zone */

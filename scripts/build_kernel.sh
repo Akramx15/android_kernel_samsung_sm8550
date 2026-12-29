@@ -66,6 +66,44 @@ grep -qx 'CONFIG_NOMOUNT=y' "${OUT_DIR}/gki_kernel/common/.config" || {
     exit 1
 }
 
+for req_cfg in CONFIG_CFS_BANDWIDTH=y CONFIG_CGROUP_PIDS=y CONFIG_CGROUP_DEVICE=y CONFIG_MEMCG_SWAP=y; do
+    grep -qx "${req_cfg}" "${OUT_DIR}/gki_kernel/common/.config" || {
+        echo "error: required DroidSpaces cgroup config missing: ${req_cfg}" >&2
+        exit 1
+    }
+done
+
+if [[ "${KERNEL_MODE}" != "vanilla" ]]; then
+    grep -qx 'CONFIG_KSU=y' "${OUT_DIR}/gki_kernel/common/.config" || {
+        echo "error: BakaSU (CONFIG_KSU=y) was not enabled in the common kernel" >&2
+        exit 1
+    }
+    grep -qx 'CONFIG_KSU_MULTI_MANAGER_SUPPORT=y' "${OUT_DIR}/gki_kernel/common/.config" || {
+        echo "error: CONFIG_KSU_MULTI_MANAGER_SUPPORT=y was not enabled" >&2
+        exit 1
+    }
+fi
+
+if [[ "${KERNEL_MODE}" == "susfs" ]]; then
+    for susfs_cfg in \
+        CONFIG_KSU_SUSFS=y \
+        CONFIG_KSU_SUSFS_SUS_PATH=y \
+        CONFIG_KSU_SUSFS_SUS_MOUNT=y \
+        CONFIG_KSU_SUSFS_SUS_KSTAT=y \
+        CONFIG_KSU_SUSFS_SPOOF_UNAME=y \
+        CONFIG_KSU_SUSFS_ENABLE_LOG=y \
+        CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y \
+        CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y \
+        CONFIG_KSU_SUSFS_OPEN_REDIRECT=y \
+        CONFIG_KSU_SUSFS_SUS_MAP=y \
+        CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y; do
+        grep -qx "${susfs_cfg}" "${OUT_DIR}/gki_kernel/common/.config" || {
+            echo "error: required SUSFS config missing: ${susfs_cfg}" >&2
+            exit 1
+        }
+    done
+fi
+
 for gki_artifact in \
     Image Image.lz4 System.map vmlinux vmlinux.symvers \
     modules.builtin modules.builtin.modinfo; do

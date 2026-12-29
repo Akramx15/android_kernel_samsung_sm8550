@@ -35,10 +35,20 @@ COMMON_FEATURE_PATCH_FILES=(
     "${SOURCE_DIR}/patches/common/optimization/0020-reduce-pci-pme-wakeups-sm8550-5.15.patch"
     "${SOURCE_DIR}/patches/common/optimization/0021-silence-irq-cpu-logspam-sm8550-5.15.patch"
     "${SOURCE_DIR}/patches/common/optimization/0022-silence-system-logspam.patch"
+    "${SOURCE_DIR}/patches/common/optimization/0023-kernfs-avoid-dynamic-alloc-small-write-iter.patch"
+    "${SOURCE_DIR}/patches/common/optimization/0024-selinux-avoid-dynamic-alloc-initcontextlen.patch"
+    "${SOURCE_DIR}/patches/common/optimization/0025-binder-stub-debug-prints-and-zero-mask.patch"
+    "${SOURCE_DIR}/patches/common/optimization/0026-drm-use-power-efficient-workqueues.patch"
+    "${SOURCE_DIR}/patches/common/stealth/0001-gki-ptrace-fix-message-leak.patch"
+    "${SOURCE_DIR}/patches/common/stealth/0002-unicode-bypass-fix-6.1-.patch"
+    "${SOURCE_DIR}/patches/common/zram/0001-zram-guard-null-g_zram-lru-writeback.patch"
+    "${SOURCE_DIR}/patches/common/thermal/0001-thermal-step-wise-and-trip-thresholds.patch"
+    "${SOURCE_DIR}/patches/common/mm/0001-dmabuf-heaps-page-pool-shrinker.patch"
     "${SOURCE_DIR}/patches/common/aosp/0001-selinux-policydb-write-android-configs.patch"
 )
 MSM_FEATURE_PATCH_FILES=(
     "${SOURCE_DIR}/patches/msm/aosp/0001-battery-use-fg-fullcapnom-for-charge-full.patch"
+    "${SOURCE_DIR}/patches/msm/aosp/0002-wacom-fix-pdct-ble-charging-suspend-race.patch"
 )
 COMMON_STATE_RECORDED=0
 COMMON_STATUS_BEFORE=""
@@ -55,7 +65,6 @@ KSU_IMPORT_STARTED=0
 KSU_REUSE_EXISTING=0
 NOMOUNT_IMPORT_STARTED=0
 NOMOUNT_BACKUP_DIR=""
-SUSFS_KSU_PATCH_APPLIED=0
 SUSFS_KERNEL_PATCH_APPLIED=0
 COMMON_FEATURE_PATCHES_APPLIED=0
 MSM_FEATURE_PATCHES_APPLIED=0
@@ -105,9 +114,9 @@ record_common_state() {
         KSU_REUSE_EXISTING=1
         echo "[KernelSU] Reusing the existing integration"
     elif [[ "${KERNEL_MODE}" == "vanilla" ]]; then
-        echo "[KernelSU-Next] Disabled for vanilla mode"
+        echo "[BakaSU] Disabled for vanilla mode"
     else
-        echo "[KernelSU-Next] A pinned temporary integration will be imported"
+        echo "[BakaSU] A pinned temporary integration will be imported"
     fi
     trap cleanup_sources EXIT
 }
@@ -161,22 +170,28 @@ import_kernelsu_next() {
     (( KSU_REUSE_EXISTING == 0 )) || return 0
     require_command curl
 
-    KSU_SETUP_SCRIPT="${PACKAGING_WORK_DIR}/kernelsu-next-setup.sh"
-    KSU_RESTORE_PATCH="${PACKAGING_WORK_DIR}/kernelsu-next-common.patch"
+    KSU_SETUP_SCRIPT="${PACKAGING_WORK_DIR}/bakasu-setup.sh"
+    KSU_RESTORE_PATCH="${PACKAGING_WORK_DIR}/bakasu-common.patch"
     curl -fLSs --retry 3 -o "${KSU_SETUP_SCRIPT}" "${KSU_SETUP_URL}"
     KSU_IMPORT_STARTED=1
-    (cd "${common_dir}" && bash "${KSU_SETUP_SCRIPT}" "${KSU_NEXT_REF}")
+    (cd "${common_dir}" && bash "${KSU_SETUP_SCRIPT}" "${KSU_REF}")
 
     git -C "${common_dir}" diff --binary --full-index >"${KSU_RESTORE_PATCH}"
-    [[ -s "${KSU_RESTORE_PATCH}" ]] || die "KernelSU setup did not modify the common kernel"
+    [[ -s "${KSU_RESTORE_PATCH}" ]] || die "BakaSU setup did not modify the common kernel"
     while IFS= read -r changed_file; do
         case "${changed_file}" in
             drivers/Kconfig|drivers/Makefile) ;;
-            *) die "KernelSU setup changed an unexpected file: ${changed_file}" ;;
+            *) die "BakaSU setup changed an unexpected file: ${changed_file}" ;;
         esac
     done < <(git -C "${common_dir}" diff --name-only)
-    [[ -L "${common_dir}/drivers/kernelsu" && -d "${common_dir}/KernelSU-Next" ]] ||
-        die "KernelSU setup did not create the expected integration"
+    [[ -L "${common_dir}/drivers/kernelsu" && -d "${common_dir}/KernelSU" ]] ||
+        die "BakaSU setup did not create the expected integration"
+    git -C "${common_dir}/KernelSU" config maintenance.auto false
+    git -C "${common_dir}/KernelSU" config gc.auto 0
+    local actual_ksu_ref
+    actual_ksu_ref="$(git -C "${common_dir}/KernelSU" rev-parse HEAD)"
+    [[ "${actual_ksu_ref}" == "${KSU_REF}" ]] ||
+        die "BakaSU checkout mismatch: expected ${KSU_REF}, got ${actual_ksu_ref}"
 }
 
 apply_one_patch() {
@@ -193,10 +208,9 @@ apply_one_patch() {
 apply_susfs_patches() {
     [[ "${KERNEL_MODE}" == "susfs" ]] || return 0
     local common_dir="${KERNEL_PLATFORM}/common"
-    local kernelsu_dir="${common_dir}/KernelSU-Next"
-    [[ -d "${kernelsu_dir}" ]] || die "KernelSU-Next tree not found for SUSFS"
-    apply_one_patch "${kernelsu_dir}" "${SUSFS_KSU_PATCH_FILE}" 0 SUSFS
-    SUSFS_KSU_PATCH_APPLIED=1
+    local kernelsu_dir="${common_dir}/KernelSU"
+    [[ -d "${kernelsu_dir}" ]] || die "BakaSU (KernelSU) tree not found for SUSFS"
+    # BakaSU includes native SUSFS v2.4.0 KSU-side glue; apply kernel patch only.
     apply_one_patch "${common_dir}" "${SUSFS_KERNEL_PATCH_FILE}" 0 SUSFS
     SUSFS_KERNEL_PATCH_APPLIED=1
 }
@@ -322,20 +336,14 @@ reverse_susfs_patches() {
             cleanup_status=1
         SUSFS_KERNEL_PATCH_APPLIED=0
     fi
-    if (( SUSFS_KSU_PATCH_APPLIED == 1 )); then
-        (cd "${KERNEL_PLATFORM}/common/KernelSU-Next" && patch --batch --fuzz=0 \
-            --no-backup-if-mismatch -R -p1 <"${SUSFS_KSU_PATCH_FILE}") ||
-            cleanup_status=1
-        SUSFS_KSU_PATCH_APPLIED=0
-    fi
     return "${cleanup_status}"
 }
 
 remove_temporary_kernelsu() {
     local common_dir="${KERNEL_PLATFORM}/common"
-    local kernelsu_dir="${common_dir}/KernelSU-Next"
+    local kernelsu_dir="${common_dir}/KernelSU"
     local kernelsu_link="${common_dir}/drivers/kernelsu"
-    local fallback_patch="${PACKAGING_WORK_DIR}/kernelsu-next-common-fallback.patch"
+    local fallback_patch="${PACKAGING_WORK_DIR}/bakasu-common-fallback.patch"
     local cleanup_status=0
 
     (( KSU_IMPORT_STARTED == 1 )) || return 0
