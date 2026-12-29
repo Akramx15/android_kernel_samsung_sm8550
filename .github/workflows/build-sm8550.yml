@@ -19,7 +19,6 @@ jobs:
       fail-fast: false
       matrix:
         mode:
-          - ksun
           - susfs
         rom:
           - aosp
